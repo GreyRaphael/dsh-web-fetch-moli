@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-13
+
+### Breaking Changes
+
+- **仅面向 DeepSeek Harness `>= 0.3.0-rc.1 < 0.4.0-0`（不再兼容 `0.2.x`）**:
+  - `package.json`：`engines.dsh` 与 `peerDependencies`（`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-web`）收紧至 `>=0.3.0-rc.1 <0.4.0-0`；`engines.node` 对齐 DSH 0.3.0 运行时要求 `^24.22.3 || >=26.13.1`；`@deepseek-ai/cordis` 升级至 `>=4.2.0 <5`（dev `4.2.0`），`@deepseek-ai/schemastery` 升级至 `>=3.20.0 <4`（`3.20.0`）；全部 `@deepseek-ai/dsh-*` 开发依赖升级至 `0.3.0-rc.1`，`react` 升级至 `^19.3.1`、`@types/react` 升级至 `~19.3.3`（同步升级 `linkedom`、`tsdown`、`vitest`）。
+  - Client 端（`src/client/*`）将 `@deepseek-ai/dsh-client-ui-primitives` 与 `@deepseek-ai/dsh-client-ui-slots` 导入及 `declare module` 声明统一迁至 DSH 0.3.0 推荐的 `/client` 动态插件子路径，并在 `tsdown.config.ts` 中同步外置 `/client` 后缀。
+
+### Fixed
+
+- **适配 DSH v0.3.0 PTC 工具注册表的 `web_fetch` 超时预算同步**：`src/index.ts` 在 `tools/execute` 监听中改用 `exec.definition` 替代 `toolsCtx.tools.get('web_fetch', exec.agent)`，修复 v0.3.0 PTC root 下 `ctx.tools.get()` 仅返回 `run_code` 导致 `web_fetch` 超时预算停留在 30 秒并被 `timeout-policy` 提前中断的问题；同步更新 `tests/cordis-integration.spec.ts` 覆盖 PTC root 场景。
+- **修复 `withFsLockRetry` 指数退避被截断的问题**：`src/moli-resolve.ts` 移除 `Math.min(delay, 200)` 硬截断，按剩余总预算 `Math.min(delay, remainingMs)` 执行完整指数退避。
+- **消除首次下载 Moli 二进制后的重复远程检查**：`src/moli-resolve.ts` 在 `downloadLatestMoliBinary()` 成功落盘后直接写入 `.plugin-version` 标记，并移除 `resolveMoliBinary()` 中紧随下载后的多余 `syncLatestMoliBinary()` 调用。
+
+### Changed
+
+- **统一页面内 Cloudflare 挑战探针并清理冗余死代码**：
+  - `src/challenge.ts` 与 `src/provider.ts`：`CHALLENGE_DOM_PROBE` 改为直接由 `CHALLENGE_DOM_VERDICT_PROBE` 派生，`probeStillOnChallenge` 统一调用 verdict 探针，彻底消除两份页面探针规则漂移风险。
+  - 清理 `src/provider.ts` 中不可达的哨兵退出分支与冗余 `withDefaults()`、`src/moli-resolve.ts` 中重复的 `isExecutableFile` 检查、`src/cdp-client.ts` 中重复的 `clearTimeout`、`src/client/locales.ts` 中未使用的 `discard` 文案键。
+- **CI / Release 工作流与文档同步**：`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 切换至 Node 24，tarball 校验脚本同步支持 DSH 0.3.0 的 `PLATFORM_MODULES` 与 `/client` 规范；更新 `cordis.patch.yml`、`README.md` 与 `README.zh-CN.md` 的版本要求并修正过时的 `timeoutMs` 说明。
+
 ## [0.9.0] - 2026-11-24
 
 ### Breaking Changes
