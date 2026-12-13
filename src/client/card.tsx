@@ -15,10 +15,10 @@
 
 import {
   Checkbox, SettingsForm, SettingsValueField,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-// Type-only: pulls the official 'plugins.bundle.config' SlotMap augmentation from dsh >= 0.2.2-rc.5.
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+// Type-only: pulls the official 'plugins.bundle.config' SlotMap augmentation from dsh >= 0.3.0-rc.1.
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { MoliCardFace } from './controller.ts'
 import css from './card.module.css'
 

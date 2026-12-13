@@ -17,10 +17,12 @@ import { transform } from 'lightningcss'
 
 /**
  * Baseline modules the browser shell (`@deepseek-ai/dsh-client-web` in
- * `dsh-v0.2.2-rc.5+`) seeds unconditionally into its frozen module table.
+ * `dsh-v0.3.0-rc.1+`) provides unconditionally through its module table.
  *
- * Because they belong to the implicit `PLATFORM_MODULES` baseline, the bundle
- * resolves them through the loader's `require` without needing a
+ * In `dsh >= 0.3.0-rc.1`, `ui-slots`, `ui-primitives`, and `ui-dockkit` are
+ * `immediately: true` dynamic plugins whose recommended specifier is
+ * `<package>/client`; the browser module loader resolves `<package>/client`
+ * through `stripClientSuffix` to the same baseline entry without needing a
  * `dsh.client.external` declaration in `package.json`.
  */
 const CLIENT_EXTERNALS = [
@@ -31,8 +33,11 @@ const CLIENT_EXTERNALS = [
   '@deepseek-ai/cordis',
   '@deepseek-ai/dsh-client-store',
   '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-slots/client',
   '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
   '@deepseek-ai/dsh-client-ui-dockkit',
+  '@deepseek-ai/dsh-client-ui-dockkit/client',
 ]
 const NODE_BUILTINS = new Set([...builtinModules, ...builtinModules.map(id => `node:${id}`)])
 const CSS_PREFIX = '\0dsh-web-fetch-moli-css:'

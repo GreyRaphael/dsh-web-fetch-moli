@@ -23,7 +23,7 @@ export type MoliCardLocaleKey =
   | 'save' | 'saving' | 'discard' | 'saveFailed' | 'invalidText'
 
 /** This plugin's dictionary namespace, merged into the locale key map. */
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     'web-fetch-moli': MoliCardLocaleKey
   }

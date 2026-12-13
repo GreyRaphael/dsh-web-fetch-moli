@@ -10,7 +10,7 @@
  * @module dsh-web-fetch-moli/client/fields
  */
 
-import type { SettingsFieldSpec } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SettingsFieldSpec } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /**
  * A boolean field. The draft carries `'true'`/`'false'`; an absent stored
