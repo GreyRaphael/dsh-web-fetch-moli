@@ -129,16 +129,18 @@ export function apply(ctx: Context, config: Config = {}): void {
   // provider's deadline is configurable up to MAX_TIMEOUT_MS. A moli fetch that
   // legitimately needs 90s would otherwise be killed by the tool layer at 30s.
   //
-  // The budget has to be adjusted on the resolved per-agent tool definition
-  // because that is the object `timeout-policy` reads, and it is a shared
-  // registry object — so every write is recorded and undone on unload. Without
-  // the restore, an unload or a lowered setting would leave the tool carrying a
-  // raised budget forever, and a later remount would treat that as the baseline.
+  // The budget has to be adjusted on the resolved tool definition carried by
+  // `exec.definition` (which works under both Native and PTC roots in dsh >=
+  // 0.3.0-rc.1) because that is the object `timeout-policy` reads, and it is a
+  // shared registry object — so every write is recorded and undone on unload.
+  // Without the restore, an unload or a lowered setting would leave the tool
+  // carrying a raised budget forever, and a later remount would treat that as
+  // the baseline.
   const originalTimeouts = new Map<ToolDefinition, number | undefined>()
   ctx.inject(['tools'], (toolsCtx) => {
     toolsCtx.on('tools/execute', (exec, next) => {
       if (exec.name === 'web_fetch') {
-        const tool = toolsCtx.tools.get('web_fetch', exec.agent)
+        const tool = exec.definition
         if (tool !== undefined) {
           const budget = effectiveTimeoutMs(current()) + TOOL_BUDGET_HEADROOM_MS
           const base = originalTimeouts.has(tool) ? originalTimeouts.get(tool) : tool.timeoutMs

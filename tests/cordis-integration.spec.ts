@@ -28,20 +28,21 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
   })
 
   /**
-   * The budget is raised so the provider's own deadline always expires first
-   * (`WEB_FETCH_TIMEOUT`), with the tool layer as a backstop. Equal budgets
-   * would race and let `TOOL_TIMEOUT` mask the specific code.
+   * The budget is raised on `exec.definition` so the provider's own deadline
+   * always expires first (`WEB_FETCH_TIMEOUT`), with `timeout-policy` as a
+   * backstop. Equal budgets would race and let `TOOL_TIMEOUT` mask the specific
+   * code. Reading `exec.definition` directly (rather than `ctx.tools.get()`)
+   * also works under a PTC root where `ctx.tools.get('web_fetch')` is undefined.
    */
-  it('aligns the web_fetch tool budget strictly above the provider deadline', async () => {
+  it('aligns the web_fetch tool budget strictly above the provider deadline (including PTC roots)', async () => {
     const ctx = new Context()
     await ctx.plugin(WebRuntime, { fetchProvider: 'moli' })
 
     const toolDef: { name: string; timeoutMs?: number } = { name: 'web_fetch', timeoutMs: 30000 }
+    // Simulate a PTC root where ctx.tools.get('web_fetch') returns undefined
+    // while `tools/execute` carries the resolved ToolDefinition on `exec.definition`.
     const toolsService = {
-      get: (name: string, _agent?: unknown) => {
-        if (name === 'web_fetch') return toolDef
-        return undefined
-      },
+      get: (_name: string, _agent?: unknown) => undefined,
     }
     ctx.provide('tools', toolsService)
 
@@ -51,7 +52,7 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
     expect(toolDef.timeoutMs).toBe(30000)
 
     let executed = false
-    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch' }, async () => {
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => {
       executed = true
       return { status: 200 }
     })
@@ -78,7 +79,7 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
     const fiber = await ctx.plugin({ name: 'dsh-web-fetch-moli-under-test', inject: ['web'], apply },
       { backend: 'cdp', timeoutMs: 60000 } as Config)
 
-    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch' }, async () => ({ status: 200 }))
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => ({ status: 200 }))
     expect(toolDef.timeoutMs).toBeGreaterThan(60000)
 
     await fiber.dispose()
@@ -119,12 +120,12 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
     })
     await Promise.resolve()
 
-    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch' }, async () => ({ status: 200 }))
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => ({ status: 200 }))
     expect(toolDef.timeoutMs).toBeGreaterThan(60_000)
     const firstBudget = toolDef.timeoutMs
 
     live.current = Config({ backend: 'cdp', timeoutMs: 120_000 })
-    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch' }, async () => ({ status: 200 }))
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => ({ status: 200 }))
     // The raised budget tracks the live value rather than sticking at the first
     // reading — a captured snapshot would leave it at `firstBudget` forever.
     expect(toolDef.timeoutMs).toBeGreaterThan(120_000)
@@ -132,11 +133,11 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
 
     // Lowering the setting back down also lowers the active tool budget instead of staying stuck high.
     live.current = Config({ backend: 'cdp', timeoutMs: 45_000 })
-    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch' }, async () => ({ status: 200 }))
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => ({ status: 200 }))
     expect(toolDef.timeoutMs).toBe(50_000)
   })
 
-  it('publishes title and localized description through ctx.web.listProviders() (dsh >= 0.2.2-rc.5)', async () => {
+  it('publishes title and localized description through ctx.web.listProviders() (dsh >= 0.3.0-rc.1)', async () => {
     const ctx = new Context()
     await ctx.plugin(WebRuntime, { fetchProvider: 'moli' })
     apply(ctx, { backend: 'cdp' } as Config)
@@ -152,7 +153,7 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
     }
   })
 
-  it('cordis.patch.yml targets dsh >= 0.2.2-rc.5 without overriding searchProvider or host tool-web', () => {
+  it('cordis.patch.yml targets dsh >= 0.3.0-rc.1 without overriding searchProvider or host tool-web', () => {
     const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf-8')
     expect(patch).toContain('fetchProvider: moli')
     expect(patch).not.toMatch(/^\s*searchProvider:/m)
