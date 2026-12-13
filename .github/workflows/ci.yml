@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node-version: [22, 24]
+        node-version: [24]
     steps:
       - uses: actions/checkout@v4
 
@@ -109,31 +109,37 @@ jobs:
           	}
 
           	// 3. Every module-table request the bundle makes must be served by the
-          	//    shell baseline (PLATFORM_MODULES in dsh >=0.2.1-rc.3) or declared
-          	//    in dsh.client.external, and every dsh.client.external entry must be
-          	//    a non-baseline module the bundle actually requires.
+          	//    shell baseline (PLATFORM_MODULES in dsh >=0.3.0-rc.1, matching both
+          	//    package-root and `/client` spellings via stripClientSuffix) or
+          	//    declared in dsh.client.external, and every dsh.client.external entry
+          	//    must be a non-baseline module the bundle actually requires.
           	const platformModules = new Set([
           		"react",
           		"react/jsx-runtime",
           		"react-dom",
           		"react-dom/client",
           		"@deepseek-ai/cordis",
+          		"zod",
+          		"@tanstack/react-virtual",
           		"@deepseek-ai/dsh-client-store",
           		"@deepseek-ai/dsh-client-ui-slots",
           		"@deepseek-ai/dsh-client-ui-primitives",
           		"@deepseek-ai/dsh-client-ui-dockkit",
           	]);
+          	const isPlatformModule = (spec) =>
+          		platformModules.has(spec) ||
+          		(spec.endsWith("/client") && platformModules.has(spec.slice(0, -"/client".length)));
           	const requires = new Set(
           		[...clientSrc.matchAll(/require\(\s*["\x27]([^"\x27]+)["\x27]\s*\)/g)].map(m => m[1]),
           	);
           	const external = new Set(manifest.dsh?.client?.external ?? []);
           	for (const spec of requires) {
-          		if (!platformModules.has(spec) && !external.has(spec)) {
+          		if (!isPlatformModule(spec) && !external.has(spec)) {
           			throw new Error(`lib/client.js requires ${spec}, which is neither a platform module nor declared in dsh.client.external`);
           		}
           	}
           	for (const spec of external) {
-          		if (platformModules.has(spec)) {
+          		if (isPlatformModule(spec)) {
           			throw new Error(`dsh.client.external declares baseline platform module ${spec}`);
           		}
           		if (!requires.has(spec)) {

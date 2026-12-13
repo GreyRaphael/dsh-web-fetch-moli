@@ -53,7 +53,7 @@ dynamic script loading, and materializes layout via Micro-Clip screenshots so `I
 
 ## Requirements
 
-- DeepSeek Harness (`dsh web`) ≥ `0.2.2-rc.5`, Node.js ≥ 22 (the plugin drives CDP over the native global `WebSocket`, which Node 20 does not provide).
+- DeepSeek Harness (`dsh web`) ≥ `0.3.0-rc.1` (`<0.4.0-0`), Node.js `^24.22.3` or `≥ 26.13.1` (matching DSH 0.3.0's runtime requirement).
 - **Zero manual setup**: the plugin features **automatic download on first use**. If no `moli` binary is detected, it downloads and unpacks the latest release binary matching your OS and architecture (Linux, macOS, Windows x86_64 / arm64) into `~/.cache/moli`.
 - Existing installations are detected in this order: the `moliPath` setting → the `MOLI_PATH` environment variable → `~/.cache/moli/moli` → `moli` on `$PATH`. There is **no scan of `~/.local/bin`**; if you install Moli there, either put it on `$PATH` or set `moliPath`.
 
@@ -102,7 +102,7 @@ Every option is a **volatile field of this row's Config**: since DSH 0.1.7 the s
 | `ignoreCertificateErrors` | `false` | Ignores TLS certificate errors via CDP `Security.setIgnoreCertificateErrors`. Off by default: enabling it defeats transport authentication, so a MITM or hijacked CDN can rewrite the page content this provider feeds to the model. Turn it on only for intranet hosts with self-signed or MITM-proxied certificates. |
 | `autoScrollSentinel` | `true` | Programmatically triggers `IntersectionObserver` load-more sentinels for structure-first geometry. |
 | `denoise` | `true` | Runs LinkeDOM + Readability + mdream to strip ads, navbars, and footers before LLM-optimized Markdown conversion. |
-| `timeoutMs` | `90000` | Total deadline budget (ms) for one fetch; heavy micro-frontend pages may need several layout + scroll rounds. The bundled layer ships 60000, the schema default is 90000. |
+| `timeoutMs` | `90000` | Total deadline budget (ms) for one fetch; heavy micro-frontend pages may need several layout + scroll rounds. |
 | `maxConcurrency` | *(auto)* | Max concurrent rendering slots (auto: local 20, remote CDP 50). |
 | `challengeWaitMs` | `5000` | Bounded wait (ms) for Cloudflare verification to clear naturally (`0` disables). |
 | `challengeRetries` | `0` | Same-page retry attempts after challenge wait. |

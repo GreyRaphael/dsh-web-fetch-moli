@@ -45,7 +45,7 @@ Moli 是单个 Rust 进程（没有独立的浏览器进程 + 驱动 + 渲染进
 
 ## 环境依赖
 
-- DeepSeek Harness (`dsh web`) ≥ `0.2.2-rc.5`，Node.js ≥ 22（插件通过原生全局 `WebSocket` 驱动 CDP，Node 20 不提供该 API）。
+- DeepSeek Harness (`dsh web`) ≥ `0.3.0-rc.1`（`<0.4.0-0`），Node.js `^24.22.3` 或 `≥ 26.13.1`（与 DSH 0.3.0 运行时要求一致）。
 - **免手动安装**：插件内置**首次使用自动下载安装**能力。若检测到系统中未安装 Moli，会自动下载适配当前操作系统与 CPU 架构（Linux、macOS、Windows x86_64 / arm64）的最新版二进制并解包到 `~/.cache/moli`，开箱即用。
 - 已有安装的探测顺序为：`moliPath` 配置项 → `MOLI_PATH` 环境变量 → `~/.cache/moli/moli` → `$PATH` 上的 `moli`。**不会扫描 `~/.local/bin`**；你若装在那里，请把它加入 `$PATH`，或直接设置 `moliPath`。
 
@@ -90,7 +90,7 @@ dsh plugin --profile web add github:GreyRaphael/dsh-web-fetch-moli
 | `ignoreCertificateErrors` | `false` | 是否通过 CDP `Security.setIgnoreCertificateErrors` 忽略 TLS 证书错误。默认关闭：开启即等于放弃传输层认证，中间人或被劫持的 CDN 可以改写页面内容，而这些内容正是本插件喂给模型的东西。仅在访问使用自签名或 MITM 代理证书的内网主机时开启。 |
 | `autoScrollSentinel` | `true` | 是否自动触发 `IntersectionObserver` 哨兵，加载瀑布流无限滚动卡片。 |
 | `denoise` | `true` | 启用 LinkeDOM + Readability + mdream 降噪与 LLM 优化 Markdown 转换。 |
-| `timeoutMs` | `90000` | 单次抓取的总超时预算（毫秒）；重型微前端页面需要多轮排版与滚动。bundle 层出厂 60000，schema 默认 90000。 |
+| `timeoutMs` | `90000` | 单次抓取的总超时预算（毫秒）；重型微前端页面需要多轮排版与滚动。 |
 | `maxConcurrency` | （自动） | 最大并发抓取数（自动：本地 20，远端 50）。 |
 | `challengeWaitMs` | `5000` | Cloudflare 人机验证有界等待上限（毫秒；0 为关闭）。 |
 | `challengeRetries` | `0` | 验证超时后的同页面重试次数。 |
