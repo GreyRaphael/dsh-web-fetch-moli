@@ -13,7 +13,7 @@
 
 import { WebError } from '@deepseek-ai/dsh-web'
 import type { WebFetchProvider, WebFetchRequest, WebFetchResult } from '@deepseek-ai/dsh-web'
-import { CHALLENGE_DOM_PROBE, CHALLENGE_DOM_VERDICT_PROBE, CHALLENGE_FINISH_RESERVE_MS, CHALLENGE_POLL_INTERVAL_MS, classifyChallengeHtml, classifyChallengeResponse, isChallengeCompatibleResponse } from './challenge.ts'
+import { CHALLENGE_DOM_VERDICT_PROBE, CHALLENGE_FINISH_RESERVE_MS, CHALLENGE_POLL_INTERVAL_MS, classifyChallengeHtml, classifyChallengeResponse, isChallengeCompatibleResponse } from './challenge.ts'
 import type { ChallengeVerdict } from './challenge.ts'
 import {
   effectiveChallengeRetries,
@@ -306,16 +306,6 @@ function classifyContentType(header: string | undefined): DecodableKind | undefi
   return undefined
 }
 
-/**
- * `ResolvedConfig` leaves `timeoutMs` optional so a caller can hand over a
- * section that omits it; every read site wants the module default instead.
- * The defaults themselves live in `config.ts` — this only fills the one hole
- * `resolveConfig` can leave, rather than restating the whole table.
- */
-function withDefaults(config: ResolvedConfig | undefined): ResolvedConfig {
-  return { ...resolveConfig(config), maxConcurrency: config?.maxConcurrency }
-}
-
 export class MoliFetchProvider implements WebFetchProvider {
   readonly id = MOLI_FETCH_PROVIDER_ID
   readonly title = 'Moli'
@@ -337,7 +327,7 @@ export class MoliFetchProvider implements WebFetchProvider {
     configSource: () => ResolvedConfig,
     cdpPoolOrConnect: CdpConnectionPool | CdpConnect = defaultCdpConnect,
   ) {
-    this.configSource = () => withDefaults(configSource())
+    this.configSource = () => resolveConfig(configSource())
     const initial = this.configSource()
     this.semaphore = new Semaphore(effectiveMaxConcurrency(initial))
     this.cdpPool = cdpPoolOrConnect instanceof CdpConnectionPool
@@ -825,10 +815,7 @@ export class MoliFetchProvider implements WebFetchProvider {
       // 4. Adaptive event-driven wait for new batch to load and settle into DOM
       const roundBudget = (round <= 2 || res.hasSentinel) ? 800 : 500
       const maxWait = Math.min(roundBudget, Math.max(250, deadline.remainingMs() - 4000))
-      const grew = await this.waitForSentinelBatch(page, res.cardsCount, res.htmlLength, maxWait)
-      if (!grew && everHadSentinel && !res.hasSentinel) {
-        break
-      }
+      await this.waitForSentinelBatch(page, res.cardsCount, res.htmlLength, maxWait)
     }
   }
 
@@ -1006,7 +993,10 @@ function trackMainFrameResponses(page: CdpPage): MainFrameTracker {
 async function probeStillOnChallenge(page: CdpPage): Promise<boolean> {
   if (typeof page.evaluate === 'function') {
     try {
-      const verdict = await page.evaluate(CHALLENGE_DOM_PROBE)
+      const verdict = await page.evaluate(CHALLENGE_DOM_VERDICT_PROBE)
+      if (verdict === 'none' || verdict === 'challenge' || verdict === 'blocked') {
+        return verdict !== 'none'
+      }
       if (typeof verdict === 'boolean') return verdict
     } catch {
       // Fall through to content check

@@ -164,7 +164,16 @@ export async function withFsLockRetry<T>(op: () => Promise<T> | T, label: string
         }
         throw err
       }
-      await sleep(Math.min(delay, 200))
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) {
+        if (attempt > 1) {
+          const wrapped = new Error(`${label} failed after ${attempt} attempts (${code}): ${String((err as Error)?.message ?? err)}`)
+          ;(wrapped as NodeJS.ErrnoException).cause = err
+          throw wrapped
+        }
+        throw err
+      }
+      await sleep(Math.min(delay, remainingMs))
       delay = Math.min(delay * 2, 2000)
     }
   }
@@ -551,7 +560,6 @@ export async function resolveMoliBinary(configuredPath = ''): Promise<string> {
     const downloaded = await downloadLatestMoliBinary()
     if (isExecutableFile(downloaded)) {
       resolvedMoliCache.set(trimmed, downloaded)
-      void syncLatestMoliBinary().catch(() => {})
       return downloaded
     }
   } catch (downloadErr: unknown) {
@@ -618,10 +626,6 @@ export async function downloadLatestMoliBinary(
   }
 
   const downloadPromise = (async () => {
-    if (!options.forceOverwrite && isExecutableFile(targetBinaryPath)) {
-      return targetBinaryPath
-    }
-
     const { filename, isZip } = getMoliReleaseAsset()
     const downloadUrl = `${MOLI_LATEST_DOWNLOAD_URL}/${filename}`
     console.info(`[dsh-web-fetch-moli] Downloading latest official Moli release from ${downloadUrl}...`)
@@ -713,6 +717,17 @@ export async function downloadLatestMoliBinary(
 
       if (!isWindows) {
         await withFsLockRetry(() => chmodSync(targetBinaryPath, 0o755), `chmod ${binName}`)
+      }
+
+      // Record freshness stamp so the next startup does not immediately re-query GitHub.
+      try {
+        writeFileSync(
+          join(destDir, '.plugin-version'),
+          JSON.stringify({ pluginVersion: getPluginPackageVersion(), checkedAt: Date.now() }),
+          'utf-8',
+        )
+      } catch {
+        // Best-effort stamp
       }
 
       resolvedMoliCache.set('', targetBinaryPath)

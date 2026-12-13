@@ -252,21 +252,9 @@ describe('CHALLENGE_DOM_VERDICT_PROBE', () => {
 })
 
 describe('CHALLENGE_DOM_PROBE', () => {
-  /** Minimal document double the probe's compiled IIFE can run against. */
-  function fakeDocument(input: { title?: string; selectors?: Record<string, boolean>; scriptSrcs?: string[] }): {
-    title: string
-    querySelector(selector: string): object | null
-    scripts: Array<{ getAttribute(name: string): string | null }>
-  } {
-    return {
-      title: input.title ?? '',
-      querySelector: (selector: string) => (input.selectors?.[selector] === true ? {} : null),
-      scripts: (input.scriptSrcs ?? []).map(src => ({ getAttribute: (name: string) => (name === 'src' ? src : null) })),
-    }
-  }
-
-  /** Compile the probe and run it against a document double. */
-  function runProbe(document: unknown): boolean {
+  /** Compile the probe and run it against a LinkeDOM-parsed HTML document. */
+  function runProbe(html: string): boolean {
+    const { document } = parseHTMLForProbe(html)
     const fn = new Function('document', `return (${CHALLENGE_DOM_PROBE})`)
     return (fn(document) as boolean)
   }
@@ -277,19 +265,19 @@ describe('CHALLENGE_DOM_PROBE', () => {
   })
 
   it('reports true while interstitial markers are live in the DOM', () => {
-    expect(runProbe(fakeDocument({ title: 'Just a moment...' }))).toBe(true)
-    expect(runProbe(fakeDocument({ title: '请稍候…' }))).toBe(true)
-    expect(runProbe(fakeDocument({ selectors: { '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, [name="cf-challenge"]': true } }))).toBe(true)
-    expect(runProbe(fakeDocument({ selectors: { '[id^="cf-chl-widget-"]': true } }))).toBe(true)
-    expect(runProbe(fakeDocument({ scriptSrcs: ['/cdn-cgi/challenge-platform/h/b/x'] }))).toBe(true)
-    expect(runProbe(fakeDocument({ selectors: { '.footer .footer-inner .ray-id': true } }))).toBe(true)
+    expect(runProbe('<html><head><title>Just a moment...</title></head><body></body></html>')).toBe(true)
+    expect(runProbe('<html><head><title>请稍候…</title></head><body></body></html>')).toBe(true)
+    expect(runProbe('<html><body><form id="challenge-form"></form></body></html>')).toBe(true)
+    expect(runProbe('<html><body><div id="cf-chl-widget-abc"></div></body></html>')).toBe(true)
+    expect(runProbe('<html><body><script src="/cdn-cgi/challenge-platform/h/b/x"></script></body></html>')).toBe(true)
+    expect(runProbe('<html><body><div class="footer"><div class="footer-inner"><span class="ray-id">r1</span></div></div></body></html>')).toBe(true)
   })
 
   it('reports false once the real document replaced the challenge (SPA clear)', () => {
-    expect(runProbe(fakeDocument({ title: 'Real protected article' }))).toBe(false)
-    expect(runProbe(fakeDocument({ title: 'Real protected article', scriptSrcs: ['/static/app.js'] }))).toBe(false)
+    expect(runProbe('<html><head><title>Real protected article</title></head><body><p>Content</p></body></html>')).toBe(false)
+    expect(runProbe('<html><head><title>Real protected article</title></head><body><script src="/static/app.js"></script></body></html>')).toBe(false)
     // JSD telemetry srcs are passive detection on normal pages, not markers.
-    expect(runProbe(fakeDocument({ title: 'Real protected article', scriptSrcs: ['/cdn-cgi/challenge-platform/scripts/jsd/main.js', '/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=abc'] }))).toBe(false)
+    expect(runProbe('<html><head><title>Real protected article</title></head><body><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=abc"></script></body></html>')).toBe(false)
   })
 
   it('exports sane bounded-wait constants', () => {

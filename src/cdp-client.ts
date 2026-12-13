@@ -71,7 +71,6 @@ export async function connectCdp(endpoint: string, timeoutMs = 30000): Promise<C
       }
       wsUrl = data.webSocketDebuggerUrl
     } catch (err: unknown) {
-      clearTimeout(timer)
       throw new Error(`cannot connect to CDP endpoint at "${endpoint}": ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       clearTimeout(timer)

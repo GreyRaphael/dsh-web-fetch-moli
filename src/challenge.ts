@@ -285,48 +285,6 @@ export function classifyChallengeHtml(html: string): ChallengeVerdict {
 }
 
 /**
- * The in-page probe the bounded wait runs against the LIVE document (via
- * `page.evaluate`): true while challenge markers are still present. This is
- * what makes SPA-style clears visible — the document swaps its content
- * without any navigation, so only a DOM read can see the change. The title
- * regex is baked in at build time from the same single source the Node-side
- * check uses, so the two can never drift apart. Script srcs under
- * `/cdn-cgi/challenge-platform/scripts/jsd/` are Bot Management's passive
- * JSD telemetry — present on every normal page of a protected zone — and are
- * excluded just like in {@link classifyChallengeHtml}.
- */
-export const CHALLENGE_DOM_PROBE = `(() => {
-  const re = new RegExp(${JSON.stringify(CHALLENGE_TITLE_RE.source)}, ${JSON.stringify(CHALLENGE_TITLE_RE.flags)})
-  const weakSignals = ${JSON.stringify(CHALLENGE_WEAK_SIGNALS)}
-  const weakSignalCount = ${JSON.stringify(WEAK_CHALLENGE_SIGNAL_COUNT)}
-  const telemetryDir = ${JSON.stringify(TELEMETRY_JSD_DIR)}
-  if (re.test(document.title.trim())) return true
-  if (document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, [name="cf-challenge"]')) return true
-  if (document.querySelector('[id^="cf-chl-widget-"]')) return true
-  for (const script of Array.from(document.scripts)) {
-    const src = script.getAttribute('src') || ''
-    if (src.includes('/cdn-cgi/challenge-platform/') && !src.includes(telemetryDir)) return true
-  }
-  // Weak signals, mirroring countWeakSignals(): an interstitial that carries only
-  // the inline option assignment and the "checking your browser" heading — no
-  // structural id, no orchestrate script — is still a challenge. Without this the
-  // boolean probe reported false while the verdict probe reported 'challenge' on
-  // the same document, and provider.ts acts on the verdict.
-  const root = document.documentElement
-  const html = (root ? root.innerHTML : '').toLowerCase()
-  const withoutCode = html.split(telemetryDir).join('').replace(/<(code|pre)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi, '')
-  let weakHits = 0
-  for (const signal of weakSignals) {
-    if (signal === 'window._cf_chl_opt'
-      ? /window\\._cf_chl_opt\\s*=/.test(withoutCode)
-      : withoutCode.includes(signal)) weakHits++
-  }
-  if (weakHits >= weakSignalCount) return true
-  if (document.querySelector('.footer .footer-inner .ray-id')) return true
-  return false
-})()`
-
-/**
  * The in-page VERDICT probe: classify the LIVE document — `challenge`,
  * `blocked`, or `none` — exactly the way {@link classifyChallengeHtml}
  * classifies a serialized one, but with only the verdict string crossing CDP.
@@ -377,3 +335,10 @@ export const CHALLENGE_DOM_VERDICT_PROBE = `(() => {
   if (footerMarkers.every(marker => withoutCode.includes(marker))) return 'challenge'
   return 'none'
 })()`
+
+/**
+ * Boolean shorthand over {@link CHALLENGE_DOM_VERDICT_PROBE}: true while the
+ * live document still classifies as a Cloudflare challenge or hard block.
+ * Derived directly from the verdict probe so the two can never drift apart.
+ */
+export const CHALLENGE_DOM_PROBE = `((${CHALLENGE_DOM_VERDICT_PROBE}) !== 'none')`

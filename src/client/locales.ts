@@ -20,7 +20,7 @@ export type MoliCardLocaleKey =
   | 'challengeWaitMs' | 'challengeWaitMsHint' | 'challengeWaitMsPlaceholder'
   | 'challengeRetries' | 'challengeRetriesHint' | 'challengeRetriesPlaceholder'
   | 'overridden' | 'reset' | 'readOnly' | 'unavailable'
-  | 'save' | 'saving' | 'discard' | 'saveFailed' | 'invalidText'
+  | 'save' | 'saving' | 'saveFailed' | 'invalidText'
 
 /** This plugin's dictionary namespace, merged into the locale key map. */
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -71,7 +71,6 @@ export const en: Record<MoliCardLocaleKey, string> = {
   readOnly: 'This deployment stores settings read-only.',
   save: 'Save',
   saving: 'Saving…',
-  discard: 'Discard',
   saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
   invalidText: 'This value is not accepted here.',
 }
@@ -118,7 +117,6 @@ export const zh: Record<MoliCardLocaleKey, string> = {
   readOnly: '本部署的设置为只读。',
   save: '保存',
   saving: '保存中…',
-  discard: '放弃修改',
   saveFailed: '本部署没有接受这些值，已保留供你修改。',
   invalidText: '该值不被此设置项接受。',
 }
