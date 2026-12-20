@@ -5,3 +5,7 @@ lib/
 test-results/
 scratch/
 review/
+benchmarks/bench_results.json
+benchmarks/profile_*.json
+benchmarks/*.local.json
+benchmarks/__pycache__/

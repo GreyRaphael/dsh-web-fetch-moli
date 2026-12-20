@@ -30,8 +30,9 @@ web_fetch (tool-web)
 ## Measured footprint
 
 Moli is a single Rust process (no separate browser + driver + renderer tree), so its resident set stays far below a
-full Chromium stack. The plugin ships **no benchmark harness** — the numbers below are one measurement on one machine,
-recorded here so the claim is reproducible rather than asserted. Treat them as an order of magnitude, not a guarantee.
+full Chromium stack. The published npm package ships **no benchmark harness** — the numbers below are one measurement on
+one machine, recorded here so the claim is reproducible rather than asserted. Treat them as an order of magnitude, not a
+guarantee.
 
 Conditions: Moli `1.1.9`, Linux x86_64, one daemon started with `moli serve`, `VmHWM` (peak resident set) summed over
 all `moli` processes from `/proc/<pid>/status`, 5s settle after each `Page.navigate`, single tab, no concurrency.
@@ -46,10 +47,14 @@ Two things a single headline number would hide: the resting cost is small, but *
 roughly 100 MB**, and the process does not shrink back after the page is closed (the high-water mark stays). Budget per
 concurrent fetch accordingly rather than multiplying one number by your concurrency.
 
-Comparison with other engines is deliberately qualitative here: this repository contains no measurements of Chromium,
-Lightpanda, or Obscura, and this project has not run their test suites, so no per-product figures or failure claims are
-made. What can be stated from this repository's own code and tests: the plugin drives Moli over CDP, bypasses CSP for
-dynamic script loading, and materializes layout via Micro-Clip screenshots so `IntersectionObserver` sentinels fire.
+Comparison with other engines is deliberately kept out of headline claims here because real-world timings and memory
+depend on hardware, network, engine build, and target-page drift (and this repository contains no Lightpanda or Obscura
+harnesses). If you want to reproduce local Moli vs. Chromium CDP timings, process-group peak RSS, or Moli layout pass
+profiles on your own machine, this repository includes an opt-in local suite under
+[`benchmarks/README.md`](./benchmarks/README.md) (`pnpm bench:moli`, `pnpm bench:chromium`, `pnpm bench:compare`,
+`pnpm bench:profile`) alongside the end-to-end provider benchmark (`pnpm benchmark`). What can be stated from this
+repository's own code and tests: the plugin drives Moli over CDP, bypasses CSP for dynamic script loading, and
+materializes layout via Micro-Clip screenshots so `IntersectionObserver` sentinels fire.
 
 ## Requirements
 

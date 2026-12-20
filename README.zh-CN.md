@@ -29,7 +29,7 @@ web_fetch (tool-web)
 
 ## 实测内存占用
 
-Moli 是单个 Rust 进程（没有独立的浏览器进程 + 驱动 + 渲染进程树），因此常驻内存远低于完整的 Chromium 栈。本仓库**不含基准测试脚本**；下表是单机单次实测记录，写在文档里是为了让这个说法可复现、而不是空口断言。请把它当作数量级参考，而非性能保证。
+Moli 是单个 Rust 进程（没有独立的浏览器进程 + 驱动 + 渲染进程树），因此常驻内存远低于完整的 Chromium 栈。发布的 npm 包**不含基准测试工具**；下表是单机单次实测记录，写在文档里是为了让这个说法可复现、而不是空口断言。请把它当作数量级参考，而非性能保证。
 
 测量条件：Moli `1.1.9`、Linux x86_64、单个用 `moli serve` 启动的守护进程、从 `/proc/<pid>/status` 读取 `VmHWM`（峰值常驻内存）并对所有 `moli` 进程求和、每次 `Page.navigate` 后等待 5 秒、单标签页、无并发。
 
@@ -41,7 +41,7 @@ Moli 是单个 Rust 进程（没有独立的浏览器进程 + 驱动 + 渲染进
 
 这两件事是单一数字会掩盖的：空闲成本很小，但**单个重型页面就能把一个守护进程推到约 100 MB**，且页面关闭后进程不会回落（`VmHWM` 高水位保持不变）。请按此估算每并发抓取的内存占用，而不是拿一个数字去乘并发数。
 
-这里刻意不与其他引擎做定量对比：本仓库没有任何 Chromium、Lightpanda 或 Obscura 的测量数据，也没有跑过它们的测试套件，因此不给出各家产品的具体数字或失败指控。可以仅凭本仓库代码与测试确认的是：插件通过 CDP 驱动 Moli、为动态脚本加载绕过 CSP、并通过 Micro-Clip 截图物化排版，使 `IntersectionObserver` 哨兵得以触发。
+这里刻意不把跨引擎数字写成通用宣称，因为实际耗时与内存取决于机器配置、网络状况、引擎版本和目标站点的实时变化（本仓库也不含 Lightpanda 或 Obscura 的测试脚本）。如需在本机实测 Moli 与 Chromium 的原生 CDP 耗时、进程组峰值 RSS 或 Moli 排版耗时剖析，可使用仓库内自带的可选本地基准套件（见 [`benchmarks/README.md`](./benchmarks/README.md)，提供 `pnpm bench:moli`、`pnpm bench:chromium`、`pnpm bench:compare`、`pnpm bench:profile`），以及端到端 Provider 基准测试（`pnpm benchmark`）。可以仅凭本仓库代码与测试确认的是：插件通过 CDP 驱动 Moli、为动态脚本加载绕过 CSP、并通过 Micro-Clip 截图物化排版，使 `IntersectionObserver` 哨兵得以触发。
 
 ## 环境依赖
 

@@ -35,7 +35,11 @@
     "prepublishOnly": "pnpm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "benchmark": "RUN_ONLINE_BENCHMARK=true vitest run tests/bailian-benchmark.spec.ts"
+    "benchmark": "RUN_ONLINE_BENCHMARK=true vitest run tests/bailian-benchmark.spec.ts",
+    "bench:moli": "node benchmarks/bench_bailian.mjs --engine moli",
+    "bench:chromium": "node benchmarks/bench_bailian.mjs --engine chromium",
+    "bench:compare": "python3 benchmarks/run_bench_comparison.py",
+    "bench:profile": "node benchmarks/profile_layout.mjs"
   },
   "dsh": {
     "bundle": {
