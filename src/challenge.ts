@@ -315,6 +315,86 @@ export const CHALLENGE_DOM_VERDICT_PROBE = `(() => {
   const telemetryDir = ${JSON.stringify(TELEMETRY_JSD_DIR)}
   const title = (document.title || '').trim()
   if (blockedTitle.test(title)) return 'blocked'
+
+  // Fast live-DOM path: classify via cheap O(1)/targeted DOM queries without
+  // serializing the entire documentElement.innerHTML (1-2MB on normal 200 pages
+  // behind Cloudflare) or running full-document regexes. Falls back to the
+  // innerHTML scan only on minimal DOM doubles (lacking querySelector /
+  // getElementsByTagName) or the rare case where an executable script assigns
+  // window._cf_chl_opt and needs weak-pair prose disambiguation.
+  if (typeof document.querySelector === 'function' && typeof document.getElementsByTagName === 'function') {
+    const isCodeEl = (el) => Boolean(el && typeof el.closest === 'function' && el.closest('code, pre'))
+    const hasLiveMatch = (selector) => {
+      if (typeof document.querySelectorAll === 'function') {
+        const list = document.querySelectorAll(selector)
+        for (let i = 0; i < list.length; i++) {
+          if (!isCodeEl(list[i])) return true
+        }
+        return false
+      }
+      const el = document.querySelector(selector)
+      return Boolean(el && !isCodeEl(el))
+    }
+
+    // 1. Hard-block body markers take precedence over challenge checks
+    const hasBlockMarker = Boolean(document.querySelector(
+      '.cf-headline, .cf-error-details, .cf-block-details, #cf-headline, #cf-error-details, #cf-block-details'
+    ))
+    if (hasBlockMarker) {
+      const bodyText = (document.body ? (document.body.textContent || '') : '').toLowerCase()
+      if (bodyText.includes(blockedPhrase)) return 'blocked'
+    }
+
+    // 2. Localized interstitial title
+    if (challengeTitle.test(title)) return 'challenge'
+
+    // 3. Structural challenge DOM element identities (outside <code>/<pre>)
+    if (hasLiveMatch('#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, [name="cf-challenge" i], [id^="cf-chl-widget-" i]')) {
+      return 'challenge'
+    }
+
+    // 4. Crawlee footer marker combo (both classes outside <code>/<pre>)
+    if (hasLiveMatch('.ray-id') && hasLiveMatch('.footer-inner')) {
+      return 'challenge'
+    }
+
+    // 5. Script tags: check non-telemetry challenge-platform URLs & window._cf_chl_opt
+    const scripts = document.getElementsByTagName('script')
+    let hasCfChlOpt = false
+    for (let i = 0; i < scripts.length; i++) {
+      const s = scripts[i]
+      if (isCodeEl(s)) continue
+      const src = (typeof s.getAttribute === 'function' ? (s.getAttribute('src') || '') : '').toLowerCase()
+      if (src.includes('/cdn-cgi/challenge-platform/') && !src.includes(telemetryDir)) return 'challenge'
+      const txt = s.textContent || ''
+      if (txt.length === 0) continue
+      if (txt.includes('challenge-platform') || txt.includes('CHALLENGE-PLATFORM')) {
+        const loweredTxt = txt.toLowerCase()
+        if (loweredTxt.split(telemetryDir).join('').includes('/cdn-cgi/challenge-platform/')) return 'challenge'
+      }
+      if (!hasCfChlOpt && (txt.includes('_cf_chl_opt') || txt.includes('_CF_CHL_OPT'))) {
+        if (/window\\._cf_chl_opt\\s*=/i.test(txt)) hasCfChlOpt = true
+      }
+    }
+
+    // 6. Non-script elements referencing /cdn-cgi/challenge-platform/ (e.g. iframe/link/form)
+    if (typeof document.querySelectorAll === 'function') {
+      const cfRefs = document.querySelectorAll('[src*="/cdn-cgi/challenge-platform/" i], [href*="/cdn-cgi/challenge-platform/" i], [action*="/cdn-cgi/challenge-platform/" i]')
+      for (let i = 0; i < cfRefs.length; i++) {
+        const el = cfRefs[i]
+        if (isCodeEl(el)) continue
+        const val = (
+          (el.getAttribute('src') || '') + ' ' + (el.getAttribute('href') || '') + ' ' + (el.getAttribute('action') || '')
+        ).toLowerCase()
+        if (val.split(telemetryDir).join('').includes('/cdn-cgi/challenge-platform/')) return 'challenge'
+      }
+    }
+
+    // 7. No block markers, no challenge title, no structural/footer/script markers,
+    //    and no window._cf_chl_opt assignment -> guaranteed 'none' without serializing innerHTML.
+    if (!hasCfChlOpt) return 'none'
+  }
+
   const root = document.documentElement
   const html = (root ? root.innerHTML : '').toLowerCase()
   if (html.includes(blockedPhrase) && blockedMarkers.some(marker => html.includes(marker))) return 'blocked'

@@ -153,6 +153,7 @@ interface DomPrepStats {
   prunedSubtrees: number
   elementCount: number
   cardLikeCount: number
+  nonCardProseLen: number
   hasImg: boolean
 }
 
@@ -171,17 +172,20 @@ interface DomPrepStats {
 function prepareDomTree(document: Document, baseUrl: string, maxDepth: number): DomPrepStats {
   const root = document.documentElement ?? document.body
   if (!root) {
-    return { prunedSubtrees: 0, elementCount: 0, cardLikeCount: 0, hasImg: false }
+    return { prunedSubtrees: 0, elementCount: 0, cardLikeCount: 0, nonCardProseLen: 0, hasImg: false }
   }
 
   let prunedSubtrees = 0
   let elementCount = 0
   let cardLikeCount = 0
+  let nonCardProseLen = 0
   let hasImg = false
 
-  const stack: Array<{ node: Element; depth: number; inContent: boolean }> = [{ node: root, depth: 1, inContent: false }]
+  const stack: Array<{ node: Element; depth: number; inContent: boolean; inCard: boolean }> = [
+    { node: root, depth: 1, inContent: false, inCard: false },
+  ]
   while (stack.length > 0) {
-    const entry = stack.pop() as { node: Element; depth: number; inContent: boolean }
+    const entry = stack.pop() as { node: Element; depth: number; inContent: boolean; inCard: boolean }
     const node = entry.node
     const tag = node.tagName.toUpperCase()
 
@@ -231,7 +235,14 @@ function prepareDomTree(document: Document, baseUrl: string, maxDepth: number): 
     // Surviving element
     elementCount++
     if (tag === 'IMG') hasImg = true
-    if (className !== '' && CARD_CLASS_RE.test(className)) cardLikeCount++
+    const isCardClass = className !== '' && CARD_CLASS_RE.test(className)
+    if (isCardClass) cardLikeCount++
+    const inCard = entry.inCard || (
+      isCardClass && tag !== 'HTML' && tag !== 'BODY' && tag !== 'MAIN' && tag !== 'ARTICLE'
+    )
+    if (tag === 'P' && !inCard && nonCardProseLen < 1000) {
+      nonCardProseLen += node.textContent?.trim().length ?? 0
+    }
 
     // 5. Data-URI elision and relative URL resolution on surviving element
     if (attrs && attrs.length > 0) {
@@ -279,11 +290,11 @@ function prepareDomTree(document: Document, baseUrl: string, maxDepth: number): 
     const children = node.children
     for (let i = children.length - 1; i >= 0; i--) {
       const child = children[i]
-      if (child) stack.push({ node: child, depth: entry.depth + 1, inContent })
+      if (child) stack.push({ node: child, depth: entry.depth + 1, inContent, inCard })
     }
   }
 
-  return { prunedSubtrees, elementCount, cardLikeCount, hasImg }
+  return { prunedSubtrees, elementCount, cardLikeCount, nonCardProseLen, hasImg }
 }
 
 /**
@@ -374,15 +385,21 @@ export function htmlToMarkdown(html: string, url: string): DenoiseResult {
 
   // 1. Single-pass DOM preparation: strip chrome/scripts/styles, elide data-URIs,
   //    resolve relative URLs, clamp nesting depth, and gather node/card/image counters.
-  const { prunedSubtrees, elementCount, cardLikeCount, hasImg } = prepareDomTree(doc, url, MAX_PIPELINE_DOM_DEPTH)
+  const { prunedSubtrees, elementCount, cardLikeCount, nonCardProseLen, hasImg } = prepareDomTree(doc, url, MAX_PIPELINE_DOM_DEPTH)
   if (prunedSubtrees > 0) pipelineDegraded = true
   const overNodeBudget = elementCount > MAX_PIPELINE_DOM_NODES
   if (overNodeBudget) pipelineDegraded = true
 
   const bodyText = doc.body?.textContent?.trim() ?? ''
 
+  // Card-heavy catalogs with little non-card prose (< 1000 chars) would have
+  // Readability's output discarded by `isCardHeavyBody` anyway (or spend
+  // hundreds of ms scoring hundreds of card tiles). Skip `cloneNode` +
+  // Readability up front and go directly to the cleaned container/body fallback.
+  const skipReadabilityForCatalog = cardLikeCount >= 5 && nonCardProseLen < 1000
+
   // 3. Phase 1: Mozilla Readability scoring
-  if (!overNodeBudget && bodyText.length > 0) {
+  if (!overNodeBudget && !skipReadabilityForCatalog && bodyText.length > 0) {
     try {
       const cloned = doc.cloneNode(true) as unknown as Document
       const reader = new Readability(cloned)

@@ -75,18 +75,19 @@ describe('Native CDP client failure cleanup', () => {
     return { browser, registerSession, unregisterSession }
   }
 
-  it('closes and unregisters a target when page initialization fails', async () => {
+  it('closes and unregisters a target when page initialization fails (and omits unused Runtime.enable)', async () => {
     const calls: string[] = []
     const { browser, registerSession, unregisterSession } = fakeBrowser(async (method) => {
       calls.push(method)
       if (method === 'Target.createTarget') return { targetId: 'target-1' }
       if (method === 'Target.attachToTarget') return { sessionId: 'session-1' }
-      if (method === 'Runtime.enable') throw new Error('runtime unavailable')
+      if (method === 'Network.enable') throw new Error('network unavailable')
       return {}
     })
     const context = new NativeCdpContext(browser)
 
-    await expect(context.newPage()).rejects.toThrow('runtime unavailable')
+    await expect(context.newPage()).rejects.toThrow('network unavailable')
+    expect(calls).not.toContain('Runtime.enable')
     expect(registerSession).toHaveBeenCalledOnce()
     expect(unregisterSession).toHaveBeenCalledWith('session-1', 'target-1')
     expect(calls).toContain('Target.closeTarget')
@@ -167,6 +168,58 @@ describe('Native CDP client failure cleanup', () => {
       'CDP command timed out: Page.navigate',
     )
     expect(Date.now() - t0).toBeLessThan(500)
+  })
+
+  it('rejects in-flight goto() and clears its poll/timeout timers immediately when page.close() runs', async () => {
+    vi.useFakeTimers()
+    try {
+      const { browser } = fakeBrowser(async (method) => {
+        if (method === 'Page.navigate') return { frameId: 'main-frame' }
+        return {}
+      })
+      const context = new NativeCdpContext(browser)
+      const page = new NativeCdpPage(context, 'target-6', 'session-6')
+
+      const navPromise = page.goto('https://example.com/slow', { timeout: 90_000 }).then(
+        () => { throw new Error('expected goto to reject on close') },
+        (error: unknown) => error,
+      )
+      // Flush Page.navigate microtasks so goto registers both pollTimer & timeoutTimer.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(2)
+
+      await page.close()
+      const err = await navPromise
+      expect(err).toBeInstanceOf(Error)
+      expect((err as Error).message).toContain('Target closed')
+      // Both the 250ms poll interval and 90s navigation timeout must be cleared!
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects in-flight waitForLoadState() and clears its timers immediately when page.close() runs', async () => {
+    vi.useFakeTimers()
+    try {
+      const { browser } = fakeBrowser(async () => ({}))
+      const context = new NativeCdpContext(browser)
+      const page = new NativeCdpPage(context, 'target-7', 'session-7')
+
+      const waitPromise = page.waitForLoadState('load', { timeout: 60_000 }).then(
+        () => { throw new Error('expected waitForLoadState to reject on close') },
+        (error: unknown) => error,
+      )
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+      await page.close()
+      const err = await waitPromise
+      expect(err).toBeInstanceOf(Error)
+      expect((err as Error).message).toContain('Target closed')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

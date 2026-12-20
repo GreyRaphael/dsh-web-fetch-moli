@@ -491,4 +491,41 @@ describe('pipeline depth guard', () => {
     // Content still comes back: only the extraction was skipped.
     expect(markdown).toContain('item 4999')
   })
+
+  it('short-circuits Readability on card-heavy catalogs without marking pipelineDegraded', () => {
+    const cards = Array.from({ length: 200 }, (_, i) => `
+      <div class="card-item model-card">
+        <h3>Model-${i}</h3>
+        <p>Compact model card description ${i} with specs and context window.</p>
+      </div>`).join('\n')
+    const html = `<!doctype html><html><head><title>Model Catalog</title></head><body>
+      <nav>Global Nav</nav>
+      <main><div class="grid">${cards}</div></main>
+      <footer>Site Footer</footer>
+    </body></html>`
+    const { markdown, pipelineDegraded } = htmlToMarkdown(html, 'https://example.com/catalog')
+    expect(pipelineDegraded).toBeUndefined()
+    expect(markdown).toContain('Model-0')
+    expect(markdown).toContain('Model-199')
+    expect(markdown).not.toContain('Global Nav')
+    expect(markdown).not.toContain('Site Footer')
+  })
+
+  it('still runs Readability on long prose articles that also carry a related-posts card widget', () => {
+    const paragraphs = Array.from({ length: 10 }, (_, i) =>
+      `<p>Article paragraph ${i}: ${'detailed long-form engineering prose explaining how rendering pipelines operate cleanly. '.repeat(2)}</p>`,
+    ).join('\n')
+    const relatedCards = Array.from({ length: 6 }, (_, i) =>
+      `<div class="card"><h4>Related Post ${i}</h4><p>Promo teaser</p></div>`,
+    ).join('\n')
+    const html = `<!doctype html><html><head><title>Deep Dive</title></head><body>
+      <div class="post-body"><h1>Deep Dive</h1>${paragraphs}</div>
+      <div class="related-sidebar">${relatedCards}</div>
+    </body></html>`
+    const { markdown, mode } = htmlToMarkdown(html, 'https://example.com/blog/deep-dive')
+    expect(mode).toBe('article')
+    expect(markdown).toContain('Article paragraph 0')
+    expect(markdown).toContain('Article paragraph 9')
+    expect(markdown).not.toContain('Promo teaser')
+  })
 })

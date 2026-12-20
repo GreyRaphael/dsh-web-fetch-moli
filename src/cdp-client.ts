@@ -365,6 +365,7 @@ export class NativeCdpPage implements CdpPage {
   private mainFrameId = ''
   private readonly responseListeners = new Set<(response: CdpResponse) => void>()
   private readonly popupListeners = new Set<(page: CdpPage) => void>()
+  private readonly closeListeners = new Set<() => void>()
 
   // Lifecycle waiters
   private domContentLoaded = false
@@ -398,9 +399,11 @@ export class NativeCdpPage implements CdpPage {
   }
 
   async init(): Promise<void> {
-    const [, , , tree] = await Promise.all([
+    // Runtime.enable is intentionally omitted: Runtime.evaluate works without
+    // it in both Moli and Chromium CDP, and this client consumes zero Runtime.*
+    // events (avoiding console/executionContext event noise per page).
+    const [, , tree] = await Promise.all([
       this.send('Page.enable'),
-      this.send('Runtime.enable'),
       this.send('Network.enable'),
       this.send('Page.getFrameTree') as Promise<{ frameTree?: { frame?: { id?: string; url?: string } } }>,
     ])
@@ -410,6 +413,23 @@ export class NativeCdpPage implements CdpPage {
       if (tree.frameTree.frame.url) {
         this.currentUrl = tree.frameTree.frame.url
       }
+    }
+  }
+
+  /** Run a best-effort poll evaluation bounded by `timeoutMs`, always clearing its timer. */
+  private async evaluateWithTimeout(expression: string, timeoutMs: number): Promise<unknown> {
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        this.evaluate(expression),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), timeoutMs)
+        }),
+      ])
+    } catch {
+      return null
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
     }
   }
 
@@ -471,12 +491,29 @@ export class NativeCdpPage implements CdpPage {
     let pollTimer: NodeJS.Timeout | null = null
     let lifecycleDone = false
     let resolveLifecycle!: () => void
-    const lifecycle = new Promise<void>((resolve) => { resolveLifecycle = resolve })
+    let rejectLifecycle!: (error: Error) => void
+    const lifecycle = new Promise<void>((resolve, reject) => {
+      resolveLifecycle = resolve
+      rejectLifecycle = reject
+    })
+    // Pre-attach rejection handler while Page.navigate is in flight so a
+    // concurrent close() cannot raise an unhandledRejection before Promise.race.
+    lifecycle.catch(() => {})
     const onDone = () => {
       if (lifecycleDone) return
       lifecycleDone = true
       resolveLifecycle()
     }
+    const onClose = () => {
+      if (lifecycleDone) return
+      lifecycleDone = true
+      if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      rejectLifecycle(new Error('Target closed'))
+    }
+    this.closeListeners.add(onClose)
     let networkIdleWaiter: { resolve: () => void; idleMs: number } | undefined
 
     const removeLifecycleWaiter = () => {
@@ -510,40 +547,39 @@ export class NativeCdpPage implements CdpPage {
         throw new Error(`cannot navigate to ${url}: ${navRes.errorText}`)
       }
       if (navRes?.frameId && !this.mainFrameId) this.mainFrameId = navRes.frameId
+      if (this.isClosed) throw new Error('Target closed')
 
       // Active readyState polling fallback in case browser engine (e.g. Moli)
       // delays or misses emitting Page.domContentEventFired / Page.loadEventFired.
-      let inFlight = false
-      pollTimer = setInterval(async () => {
-        if (lifecycleDone || inFlight || this.isClosed) return
-        inFlight = true
-        try {
-          const evalPromise = this.evaluate(`
-            (() => ({ state: document.readyState, href: location.href }))()
-          `)
-          const info = await Promise.race([
-            evalPromise,
-            new Promise<null>((r) => setTimeout(() => r(null), 800)),
-          ]).catch(() => null) as { state?: string; href?: string } | null
+      if (!lifecycleDone) {
+        let inFlight = false
+        pollTimer = setInterval(async () => {
+          if (lifecycleDone || inFlight || this.isClosed) return
+          inFlight = true
+          try {
+            const info = await this.evaluateWithTimeout(`
+              (() => ({ state: document.readyState, href: location.href }))()
+            `, 800) as { state?: string; href?: string } | null
 
-          if (info && typeof info.state === 'string') {
-            const hasNavigated = Boolean(info.href && !info.href.startsWith('about:blank'))
-            if (hasNavigated) {
-              if (typeof info.href === 'string') this.currentUrl = info.href
-              if (info.state === 'interactive' || info.state === 'complete') {
-                this.triggerDomContentLoaded()
-              }
-              if (info.state === 'complete') {
-                this.triggerLoadFired()
+            if (info && typeof info.state === 'string') {
+              const hasNavigated = Boolean(info.href && !info.href.startsWith('about:blank'))
+              if (hasNavigated) {
+                if (typeof info.href === 'string') this.currentUrl = info.href
+                if (info.state === 'interactive' || info.state === 'complete') {
+                  this.triggerDomContentLoaded()
+                }
+                if (info.state === 'complete') {
+                  this.triggerLoadFired()
+                }
               }
             }
+          } catch {
+            // Best effort
+          } finally {
+            inFlight = false
           }
-        } catch {
-          // Best effort
-        } finally {
-          inFlight = false
-        }
-      }, 250)
+        }, 250)
+      }
 
       const remaining = Math.max(0, expiresAt - Date.now())
       let timeoutTimer: NodeJS.Timeout | undefined
@@ -571,7 +607,11 @@ export class NativeCdpPage implements CdpPage {
       }
       return targetResponse
     } finally {
-      if (pollTimer) clearInterval(pollTimer)
+      if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      this.closeListeners.delete(onClose)
       removeLifecycleWaiter()
       this.responseListeners.delete(responseHandler)
     }
@@ -587,8 +627,21 @@ export class NativeCdpPage implements CdpPage {
 
     await new Promise<void>((resolve, reject) => {
       let networkIdleWaiter: { resolve: () => void; idleMs: number } | undefined
+      let settled = false
+
+      const cleanup = () => {
+        clearTimeout(timer)
+        if (pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+        this.closeListeners.delete(onClose)
+      }
+
       const timer = setTimeout(() => {
-        if (pollTimer) clearInterval(pollTimer)
+        if (settled) return
+        settled = true
+        cleanup()
         if (state === 'domcontentloaded') {
           const idx = this.domContentWaiters.indexOf(onDone)
           if (idx !== -1) this.domContentWaiters.splice(idx, 1)
@@ -603,23 +656,28 @@ export class NativeCdpPage implements CdpPage {
       }, timeout)
 
       const onDone = () => {
-        clearTimeout(timer)
-        if (pollTimer) clearInterval(pollTimer)
+        if (settled) return
+        settled = true
+        cleanup()
         resolve()
       }
+
+      const onClose = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('Target closed'))
+      }
+      this.closeListeners.add(onClose)
 
       let inFlight = false
       if (state === 'domcontentloaded') {
         this.domContentWaiters.push(onDone)
         pollTimer = setInterval(async () => {
-          if (inFlight || this.isClosed) return
+          if (settled || inFlight || this.isClosed) return
           inFlight = true
           try {
-            const evalPromise = this.evaluate('document.readyState')
-            const rs = await Promise.race([
-              evalPromise,
-              new Promise<null>((r) => setTimeout(() => r(null), 800)),
-            ]).catch(() => null)
+            const rs = await this.evaluateWithTimeout('document.readyState', 800)
             if (rs === 'interactive' || rs === 'complete') {
               this.triggerDomContentLoaded()
             }
@@ -630,14 +688,10 @@ export class NativeCdpPage implements CdpPage {
       } else if (state === 'load') {
         this.loadWaiters.push(onDone)
         pollTimer = setInterval(async () => {
-          if (inFlight || this.isClosed) return
+          if (settled || inFlight || this.isClosed) return
           inFlight = true
           try {
-            const evalPromise = this.evaluate('document.readyState')
-            const rs = await Promise.race([
-              evalPromise,
-              new Promise<null>((r) => setTimeout(() => r(null), 800)),
-            ]).catch(() => null)
+            const rs = await this.evaluateWithTimeout('document.readyState', 800)
             if (rs === 'complete') {
               this.triggerLoadFired()
             }
@@ -809,8 +863,17 @@ export class NativeCdpPage implements CdpPage {
       clearTimeout(this.networkIdleTimer)
       this.networkIdleTimer = null
     }
+    this.domContentWaiters = []
+    this.loadWaiters = []
     this.networkIdleWaiters = []
     this.inFlightRequests.clear()
+    this.responseListeners.clear()
+    this.popupListeners.clear()
+    const listeners = [...this.closeListeners]
+    this.closeListeners.clear()
+    for (const listener of listeners) {
+      try { listener() } catch {}
+    }
     this.ctx.browser.unregisterSession(this.sessionId, this.targetId)
     await this.ctx.browser.send('Target.closeTarget', { targetId: this.targetId }, undefined, 2_000).catch(() => {})
   }

@@ -409,4 +409,48 @@ describe('probe agreement without structural markers', () => {
       expect(new Function('document', `return (${CHALLENGE_DOM_PROBE})`)(document), `boolean probe for ${label}`).toBe(expected)
     }
   })
+
+  it('short-circuits normal Cloudflare-fronted live DOMs without reading documentElement.innerHTML', () => {
+    const normalPages = [
+      ARTICLE_ABOUT_CLOUDFLARE,
+      JSD_BOOTSTRAP_PAGE,
+      JSD_DIRECT_PAGE,
+      '<!doctype html><html><head><title>Docs</title></head><body><main><article><h1>Guide</h1><p>Normal page prose.</p></article></main></body></html>',
+    ]
+    for (const html of normalPages) {
+      const { document } = parseHTMLForProbe(html)
+      let innerHtmlReads = 0
+      const root = document.documentElement as Record<string, unknown>
+      Object.defineProperty(root, 'innerHTML', {
+        configurable: true,
+        get: () => {
+          innerHtmlReads++
+          throw new Error('innerHTML should not be serialized on normal live DOMs')
+        },
+      })
+      const verdict = new Function('document', `return (${CHALLENGE_DOM_VERDICT_PROBE})`)(document)
+      expect(verdict).toBe('none')
+      expect(innerHtmlReads).toBe(0)
+    }
+  })
+
+  it('matches classifyChallengeHtml across blocked, challenge, weak-pair, and code-quoted live DOMs', () => {
+    const fixtures: Array<[string, ChallengeVerdict]> = [
+      [CHALLENGE_HTML, 'challenge'],
+      ['<html><head><title>Attention Required! | Cloudflare</title></head><body></body></html>', 'blocked'],
+      ['<html><body><div class="cf-error-details"><h1>Sorry, you have been blocked</h1></div></body></html>', 'blocked'],
+      ['<html><body><h1 class="cf-headline">you have been blocked</h1></body></html>', 'blocked'],
+      ['<html><body><form name="cf-challenge"></form></body></html>', 'challenge'],
+      ['<html><body><iframe id="cf-chl-widget-99" src="https://challenges.cloudflare.com"></iframe></body></html>', 'challenge'],
+      ['<html><body><h1>Checking your browser before accessing example.com</h1><script>window._cf_chl_opt = {cvId:"3"}</script></body></html>', 'challenge'],
+      ['<html><body><pre><code><div id="challenge-stage"></div>window._cf_chl_opt = {};</code></pre><p>Tutorial</p></body></html>', 'none'],
+      ['<html><body><div class="footer-inner"><span class="ray-id">Ray ID: abc</span></div></body></html>', 'challenge'],
+    ]
+    for (const [html, expected] of fixtures) {
+      const { document } = parseHTMLForProbe(html)
+      const verdict = new Function('document', `return (${CHALLENGE_DOM_VERDICT_PROBE})`)(document)
+      expect(verdict).toBe(expected)
+      expect(classifyChallengeHtml(html)).toBe(expected)
+    }
+  })
 })
