@@ -68,9 +68,9 @@ export const MICRO_CLIP_VIEWPORT = { x: 0, y: 0, width: 1, height: 1, scale: 1 }
  * Force Moli layout engine to materialize the layout tree and bounding boxes
  * via CDP Page.captureScreenshot.
  *
- * Micro-clip optimization: passing a 1x1 micro-clip forces Moli's Rust layout pipeline
- * to compute the full document layout tree while avoiding full-viewport rasterization
- * and transmitting 400KB+ base64 payloads over WebSocket, reducing payload to 96 bytes.
+ * Retained as a compatibility helper for older Moli binaries and explicit
+ * callers; Moli v1.1.11+ materializes layout on demand directly inside
+ * `scrollIntoView`, so the fetch hot path no longer invokes this upfront.
  */
 export async function forceLayoutMaterialization(page: CdpPage): Promise<void> {
   const clipOpts = { clip: MICRO_CLIP_VIEWPORT }
@@ -98,18 +98,29 @@ export interface NativeScrollResult {
 export const CARD_ITEMS_SELECTOR = '[role="feed"] > article, [role="feed"] > div, [class*="grid" i] > div, [class*="card" i]:not(header *):not(nav *), [class*="model" i], [class*="entry" i]:not(header *):not(nav *)'
 
 /**
+ * Narrow explicit sentinel selector (excludes generic `[class*="loading" i]`
+ * spinners). Shared by `skipScroll` and `scrollIntoViewNative`'s `hasSentinel`
+ * signal so stray `.loading` elements never masquerade as infinite-scroll
+ * sentinels or keep wait rounds alive after scrolling stops.
+ */
+export const EXPLICIT_SENTINEL_SELECTOR = '[class*="sentinel" i], [class*="loadmore" i], [class*="load-more" i], [class*="infinite" i], [id*="sentinel" i], [id*="loadmore" i]'
+
+/**
  * The lazy-load sentinel selector shared by the scroll rounds
- * ({@link scrollIntoViewNative}) and the skip-scroll precheck — one constant
- * so both look for the same trigger elements. Kept permissive (class AND id,
- * including `[class*="loading"]`): for scroll targeting, over-matching only
- * means an extra scrollIntoView candidate. The SPA settle uses a deliberately
- * narrower variant (see provider.settleDynamicSpa).
+ * ({@link scrollIntoViewNative}) and external callers — kept permissive (class
+ * AND id, including `[class*="loading"]`) as a fallback scroll target when no
+ * explicit sentinel or cards are present.
  */
 export const SENTINEL_SELECTOR = '[class*="sentinel" i], [class*="loadmore" i], [class*="load-more" i], [class*="infinite" i], [class*="loading" i], [id*="sentinel" i], [id*="loadmore" i]'
 
 /**
  * Execute native W3C standard scrollIntoView({ block: 'end', inline: 'nearest' })
  * on infinite scroll sentinels or trailing cards.
+ *
+ * Measures actual scroll displacement (`window.scrollY` and ancestor `scrollTop`
+ * deltas, without reading `scrollHeight`/`clientHeight` before scrolling so
+ * Moli's append-only scroll fast path stays intact) so non-scrollable or
+ * already-bottomed pages report `scrolled: false` and stop immediately.
  */
 export async function scrollIntoViewNative(page: CdpPage): Promise<NativeScrollResult> {
   if (typeof page.evaluate !== 'function') {
@@ -118,11 +129,13 @@ export async function scrollIntoViewNative(page: CdpPage): Promise<NativeScrollR
   try {
     const res = await page.evaluate(`
       (() => {
-        const sentinel = document.querySelector('${SENTINEL_SELECTOR}');
+        const explicitSentinel = document.querySelector('${EXPLICIT_SENTINEL_SELECTOR}');
         const cards = document.querySelectorAll(
           '${CARD_ITEMS_SELECTOR}'
         );
-        let target = sentinel || (cards.length > 0 ? cards[cards.length - 1] : null);
+        let target = explicitSentinel
+          || (cards.length > 0 ? cards[cards.length - 1] : null)
+          || document.querySelector('${SENTINEL_SELECTOR}');
         if (!target) {
           const main = document.querySelector('main, article, [role="main"]') || document.body;
           if (main && main.lastElementChild) {
@@ -131,8 +144,25 @@ export async function scrollIntoViewNative(page: CdpPage): Promise<NativeScrollR
         }
         let scrolled = false;
         if (target && typeof target.scrollIntoView === 'function') {
+          const prevWinY = typeof window !== 'undefined' ? (window.scrollY || 0) : 0;
+          const ancestors = [];
+          const prevTops = [];
+          for (let p = target.parentElement; p; p = p.parentElement) {
+            ancestors.push(p);
+            prevTops.push(p.scrollTop || 0);
+          }
           target.scrollIntoView({ block: 'end', inline: 'nearest' });
-          scrolled = true;
+          const nextWinY = typeof window !== 'undefined' ? (window.scrollY || 0) : 0;
+          if (nextWinY !== prevWinY) {
+            scrolled = true;
+          } else {
+            for (let i = 0; i < ancestors.length; i++) {
+              if ((ancestors[i].scrollTop || 0) !== prevTops[i]) {
+                scrolled = true;
+                break;
+              }
+            }
+          }
         }
         let htmlLength = 0;
         if (cards.length < 5) {
@@ -142,7 +172,7 @@ export async function scrollIntoViewNative(page: CdpPage): Promise<NativeScrollR
         }
         return {
           cardsCount: cards.length,
-          hasSentinel: Boolean(sentinel),
+          hasSentinel: Boolean(explicitSentinel),
           scrolled,
           htmlLength,
         };

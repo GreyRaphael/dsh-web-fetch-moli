@@ -27,7 +27,7 @@ import {
 import type { ResolvedConfig } from './config.ts'
 import { CdpConnectionPool } from './cdp-pool.ts'
 import type { CdpConnect, CdpLease } from './cdp-pool.ts'
-import { CARD_ITEMS_SELECTOR, forceLayoutMaterialization, scrollIntoViewNative, SENTINEL_SELECTOR, setupPageHooks } from './hooks.ts'
+import { CARD_ITEMS_SELECTOR, EXPLICIT_SENTINEL_SELECTOR, scrollIntoViewNative, setupPageHooks } from './hooks.ts'
 import { htmlToMarkdown } from './markdown.ts'
 import { MoliProcessManager } from './moli-process.ts'
 import { resolveCdpBackend, resolveMoliBinary } from './moli-resolve.ts'
@@ -72,6 +72,39 @@ const SETTLE_MS = 500
 
 /** Grace period (ms) for page/context close operations. */
 const CLOSE_GRACE_MS = 1_500
+
+/**
+ * Layout-free in-page visible text length helper (with early-exit cap).
+ * Walks DOM childNodes via `nodeValue` / `textContent` while skipping non-visible
+ * subtrees (`<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`), avoiding
+ * `innerText` style/layout flushes while preventing inline scripts/CSS from
+ * counting as rendered page prose.
+ */
+const VISIBLE_TEXT_LEN_FN = `const visibleTextLen = (el, cap) => {
+  if (!el) return 0;
+  if (!el.childNodes) return (el.textContent || '').trim().length;
+  let sum = 0;
+  const stack = [el];
+  while (stack.length > 0) {
+    const n = stack.pop();
+    if (n.nodeType === 3) {
+      const s = (n.nodeValue || '').trim();
+      if (s.length > 0) {
+        sum += s.length;
+        if (cap && sum > cap) return sum;
+      }
+      continue;
+    }
+    if (n.nodeType !== 1) continue;
+    const t = (n.tagName || '').toUpperCase();
+    if (t === 'SCRIPT' || t === 'STYLE' || t === 'NOSCRIPT' || t === 'TEMPLATE' || t === 'SVG') continue;
+    const kids = n.childNodes;
+    if (kids) {
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+    }
+  }
+  return sum;
+};`
 
 /** Render session for one CDP fetch. */
 export interface MoliBrowserSession {
@@ -402,10 +435,10 @@ export class MoliFetchProvider implements WebFetchProvider {
     if (config.backend === 'cdp') {
       endpoint = normalizeCdpEndpoint(config.cdpEndpoint)
     } else {
-      // Local managed Moli serve daemon (aligned with active concurrency capacity)
+      // Local managed Moli serve daemon
       const moliBin = await resolveMoliBinary(config.moliPath)
       deadline.throwIfAborted()
-      endpoint = await this.moliProcess.ensure(moliBin, effectiveMaxConcurrency(config))
+      endpoint = await this.moliProcess.ensure(moliBin)
       deadline.throwIfAborted()
     }
 
@@ -542,7 +575,10 @@ export class MoliFetchProvider implements WebFetchProvider {
     if (typeof page.waitForLoadState === 'function') {
       const isSparse = typeof page.evaluate === 'function'
         ? await page.evaluate(`
-            Boolean(!document.body || (document.body.innerText || document.body.textContent || '').trim().length < 500)
+            (() => {
+              ${VISIBLE_TEXT_LEN_FN}
+              return !document.body || visibleTextLen(document.body, 500) < 500;
+            })()
           `).catch(() => true)
         : true
       if (isSparse) {
@@ -584,6 +620,7 @@ export class MoliFetchProvider implements WebFetchProvider {
           return new Promise((resolve) => {
             const startedAt = Date.now();
             let lastMutationAt = startedAt;
+            ${VISIBLE_TEXT_LEN_FN}
 
             const hasActiveSpinner = () => {
               const spinners = document.querySelectorAll(
@@ -597,15 +634,18 @@ export class MoliFetchProvider implements WebFetchProvider {
               return false;
             };
 
-            const getMeaningfulText = (el) => {
+            const getMeaningfulText = (el, cap) => {
               if (!el) return 0;
               const paragraphs = el.querySelectorAll('p, li, article, h1, h2, h3, tr, td');
               if (paragraphs.length >= 2) {
                 let sum = 0;
-                for (let i = 0; i < paragraphs.length; i++) sum += (paragraphs[i].textContent || '').trim().length;
+                for (let i = 0; i < paragraphs.length; i++) {
+                  sum += (paragraphs[i].textContent || '').trim().length;
+                  if (cap && sum > cap) return sum;
+                }
                 return sum;
               }
-              return (el.innerText || el.textContent || '').trim().length;
+              return visibleTextLen(el, cap);
             };
 
             // Returns: 'ready' (rich content mounted), 'quiet' (short/static page finished), or 'wait'
@@ -632,14 +672,14 @@ export class MoliFetchProvider implements WebFetchProvider {
               // 2. In SPA root containers (#root, #app), require root-internal meaningful content
               const root = document.querySelector('#root, #app, [id*="root"]');
               if (root) {
-                const rootTextLen = getMeaningfulText(root);
+                const rootTextLen = getMeaningfulText(root, 300);
                 const hasContent = cards > 0 || Boolean(root.querySelector('table, article, .markdown-body, [class*="content" i]'));
                 if (rootTextLen > 300 && hasContent) return 'ready';
                 if (
                   rootTextLen > 0
                   && document.readyState === 'complete'
-                  && !hasActiveSpinner()
                   && (Date.now() - lastMutationAt) >= 1200
+                  && !hasActiveSpinner()
                 ) {
                   return 'quiet';
                 }
@@ -649,25 +689,22 @@ export class MoliFetchProvider implements WebFetchProvider {
               // 3. In main/article containers, require meaningful prose/table text
               const main = document.querySelector('main, article, [role="main"], .markdown-body, .docs-content');
               if (main) {
-                const mainTextLen = getMeaningfulText(main);
+                const mainTextLen = getMeaningfulText(main, 180);
                 if (mainTextLen > 180 || main.querySelectorAll('table, p, li').length >= 2 || main.querySelector('article')) return 'ready';
               }
 
-              // 4. Static or document page fallback
-              const text = (body.innerText || body.textContent || '').trim();
+              // 4. Static or document page fallback (layout-free visible text check)
+              const textLen = visibleTextLen(body, 600);
               const hasArticle = Boolean(document.querySelector('article, main, tr, table'));
-              if (hasArticle && text.length > 300) return 'ready';
-              if (text.length > 600) return 'ready';
+              if (hasArticle && textLen > 300) return 'ready';
+              if (textLen > 600) return 'ready';
 
-              // 5. Active spinner/skeleton means the page is still loading
-              if (hasActiveSpinner()) return 'wait';
-
-              // 6. Short static/document page that finished loading with no spinners and no DOM mutations:
-              // settle promptly instead of burning the full 25s safety timer.
+              // 5. Short static/document page that finished loading with no spinners and no DOM mutations:
+              // check readyState and quiet window before hasActiveSpinner() to avoid layout flushes while loading.
               if (document.readyState === 'complete') {
                 const quietMs = Date.now() - lastMutationAt;
-                if (text.length > 0 && quietMs >= 250) return 'quiet';
-                if (text.length === 0 && !document.querySelector('script') && quietMs >= 200) return 'quiet';
+                if (textLen > 0 && quietMs >= 250 && !hasActiveSpinner()) return 'quiet';
+                if (textLen === 0 && !document.querySelector('script') && quietMs >= 200 && !hasActiveSpinner()) return 'quiet';
               }
 
               return 'wait';
@@ -677,6 +714,7 @@ export class MoliFetchProvider implements WebFetchProvider {
             if (initial === 'ready' || initial === 'quiet') return resolve(true);
 
             let debounceTimer = null;
+            let throttleTimer = null;
             let observer = null;
             let fallbackPoll = null;
             let safetyTimer = null;
@@ -689,10 +727,16 @@ export class MoliFetchProvider implements WebFetchProvider {
               if (fallbackPoll) clearInterval(fallbackPoll);
               if (safetyTimer) clearTimeout(safetyTimer);
               if (debounceTimer) clearTimeout(debounceTimer);
+              if (throttleTimer) clearTimeout(throttleTimer);
               resolve(true);
             };
 
             const check = () => {
+              if (throttleTimer !== null) {
+                clearTimeout(throttleTimer);
+                throttleTimer = null;
+              }
+              if (resolved) return;
               const state = checkState();
               if (state === 'quiet') {
                 finish();
@@ -704,11 +748,16 @@ export class MoliFetchProvider implements WebFetchProvider {
               }
             };
 
+            const scheduleCheck = () => {
+              if (resolved || throttleTimer !== null) return;
+              throttleTimer = setTimeout(check, 50);
+            };
+
             const target = document.body || document.documentElement;
             if (typeof MutationObserver !== 'undefined' && target) {
               observer = new MutationObserver(() => {
                 lastMutationAt = Date.now();
-                check();
+                scheduleCheck();
               });
               observer.observe(target, { childList: true, subtree: true });
             }
@@ -724,59 +773,85 @@ export class MoliFetchProvider implements WebFetchProvider {
   }
 
   /**
-   * Native scroll rounds for dynamic SPA / infinite lists via Moli layout materialization
-   * and W3C standard scrollIntoView (moli_scroll scheme).
+   * Native scroll rounds for dynamic SPA / infinite lists via W3C standard
+   * `scrollIntoView` (Moli v1.1.11+ materializes layout on demand directly).
    */
   private async runSentinelRounds(page: CdpPage, deadline: Deadline): Promise<void> {
     if (typeof page.evaluate !== 'function') return
 
-    // Quick check: skip scrolling on static articles, documentation, or tiny static pages
-    // that have no infinite-scroll sentinels, grids/feeds, or card catalogs.
+    // Quick check: skip scrolling on static articles, Wikipedia/docs, Tailwind
+    // layout grids, or tiny static pages that lack explicit infinite-scroll
+    // sentinels, ARIA feeds, or large card catalogs.
     const skipScroll = await page.evaluate(`
       (() => {
-        const hasSentinel = Boolean(document.querySelector('${SENTINEL_SELECTOR}'));
-        if (hasSentinel) return false;
-        const hasGridOrFeed = Boolean(document.querySelector('[role="feed"], [class*="grid" i]'));
-        if (hasGridOrFeed) return false;
-        const cardsCount = document.querySelectorAll('${CARD_ITEMS_SELECTOR}').length;
-        if (cardsCount >= 5) return false;
+        ${VISIBLE_TEXT_LEN_FN}
+        // Narrow explicit sentinel check (excludes generic [class*="loading"] classes)
+        const hasExplicitSentinel = Boolean(document.querySelector('${EXPLICIT_SENTINEL_SELECTOR}'));
+        if (hasExplicitSentinel) return false;
+        if (document.querySelector('[role="feed"]')) return false;
         const body = document.body;
         if (!body) return true;
-        if (cardsCount === 0 && body.getElementsByTagName('*').length < 40) return true;
-        const textLen = (body.innerText || body.textContent || '').trim().length;
-        const article = document.querySelector('article, main, .markdown-body, .docs-content');
-        const articleTextLen = article ? (article.innerText || article.textContent || '').trim().length : 0;
-        return textLen > 600 && articleTextLen > 300;
+
+        // Count content cards outside header/nav/footer chrome so small Tailwind
+        // layout grids or nav/footer grids do not trigger infinite-scroll rounds.
+        const rawCards = document.querySelectorAll('${CARD_ITEMS_SELECTOR}');
+        let contentCards = 0;
+        for (let i = 0; i < rawCards.length; i++) {
+          if (!rawCards[i].closest('header, nav, footer')) contentCards++;
+        }
+        if (contentCards >= 12) return false;
+        if (contentCards === 0 && body.getElementsByTagName('*').length < 40) return true;
+
+        const textLen = visibleTextLen(body, 600);
+        if (contentCards < 5 && textLen > 600) return true;
+
+        const mainContainer = document.querySelector(
+          'article, main, [role="main"], #mw-content-text, .markdown-body, .docs-content'
+        );
+        if (mainContainer) {
+          const paragraphs = mainContainer.querySelectorAll('p');
+          let pText = 0;
+          for (let i = 0; i < paragraphs.length; i++) {
+            pText += (paragraphs[i].textContent || '').trim().length;
+            if (pText > 600) break;
+          }
+          if (paragraphs.length >= 3 && pText > 600) return true;
+        }
+
+        if (contentCards < 5) {
+          const paragraphs = body.querySelectorAll('p');
+          let pText = 0;
+          for (let i = 0; i < paragraphs.length; i++) {
+            pText += (paragraphs[i].textContent || '').trim().length;
+            if (pText > 300) break;
+          }
+          if (paragraphs.length >= 2 && pText > 300) return true;
+        }
+
+        return false;
       })()
     `).catch(() => false)
     if (skipScroll) return
 
     const maxRounds = 12
     let everHadSentinel = false
-    let lastCount = 0
-    let lastHtmlLen = 0
+    let lastCount = -1
+    let lastHtmlLen = -1
     let unchangedRounds = 0
 
     for (let round = 1; round <= maxRounds; round++) {
       if (deadline.remainingMs() < 4_000) break
 
-      // 1. Layout materialization on demand: materialize on round 1 to ensure initial layout tree;
-      // on subsequent rounds only trigger if scrolling did not take effect.
-      if (round === 1) {
-        await forceLayoutMaterialization(page)
-      }
+      // 1. Perform native scrollIntoView on sentinel or trailing card directly
+      // (no upfront Page.captureScreenshot(1x1); preserves Moli's append-only scroll fast path).
+      const res = await scrollIntoViewNative(page)
 
-      // 2. Perform native scrollIntoView on sentinel or trailing card
-      let res = await scrollIntoViewNative(page)
-
-      // Fallback layout materialization if first attempt couldn't scroll
-      if (!res.scrolled && round > 1) {
-        await forceLayoutMaterialization(page)
-        res = await scrollIntoViewNative(page)
-      }
-
-      // If nothing was scrolled, this page has no scrollable target
-      if (!res.scrolled) break
+      // Stop immediately when nothing moved AND no explicit sentinel is mounted
+      // (0-wait exit for static/non-scrollable pages and already-bottomed lists).
+      // When an explicit sentinel IS still mounted, allow waitForSentinelBatch
+      // below to finish waiting for an in-flight slow API batch (bounded by
+      // unchangedRounds >= 2).
+      if (!res.scrolled && !res.hasSentinel) break
 
       if (res.hasSentinel) {
         everHadSentinel = true
@@ -786,36 +861,50 @@ export class MoliFetchProvider implements WebFetchProvider {
       // (prevents runaway scrolling on open news portals like Tencent News where "load more" never ends)
       if (round >= 4 && res.cardsCount === 0) break
 
-      // 3. Termination check
-      const hasContentChanged = res.cardsCount > 0
-        ? res.cardsCount !== lastCount
-        : res.htmlLength > lastHtmlLen
+      // 2. Round 1 captures the pre-scroll baseline; later rounds detect growth
+      // that arrived between rounds (resetting unchangedRounds) or sentinel
+      // unmount (list bottomed out). We intentionally do NOT increment
+      // unchangedRounds here — each round advances unchangedRounds at most once
+      // after waitForSentinelBatch finishes so a single slow API batch (>800ms)
+      // cannot be double-counted.
+      if (round > 1) {
+        const hasContentChanged = res.cardsCount > 0
+          ? res.cardsCount !== lastCount
+          : res.htmlLength > lastHtmlLen
 
-      if (!hasContentChanged) {
+        if (hasContentChanged) {
+          unchangedRounds = 0
+          // Optimization: the sentinel was destroyed (one existed before, now
+          // hasSentinel === false) while cards still grew — the list bottomed
+          // out and fully loaded, so converge immediately instead of burning
+          // idle rounds at the tail.
+          if (everHadSentinel && !res.hasSentinel) {
+            break
+          }
+        } else if (everHadSentinel && !res.hasSentinel) {
+          break
+        }
+      }
+      lastCount = res.cardsCount
+      lastHtmlLen = res.htmlLength
+
+      // 3. Adaptive event-driven wait for new batch to load and settle into DOM
+      const roundBudget = (round <= 2 || res.hasSentinel) ? 800 : 500
+      const maxWait = Math.min(roundBudget, Math.max(250, deadline.remainingMs() - 4000))
+      const didGrow = await this.waitForSentinelBatch(page, res.cardsCount, res.htmlLength, maxWait)
+
+      if (!didGrow) {
         unchangedRounds++
-        // Stop if content stopped growing for 2 consecutive rounds,
-        // or if sentinel was destroyed and content ceased changing.
-        if (unchangedRounds >= 2 || (everHadSentinel && !res.hasSentinel)) {
+        if (
+          (!res.hasSentinel && res.cardsCount === 0)
+          || unchangedRounds >= 2
+          || (everHadSentinel && !res.hasSentinel)
+        ) {
           break
         }
       } else {
         unchangedRounds = 0
-        lastCount = res.cardsCount
-        lastHtmlLen = res.htmlLength
-
-        // Optimization: the sentinel was destroyed (one existed before, now
-        // hasSentinel === false) while cards still grew — the list bottomed
-        // out and fully loaded, so converge immediately instead of burning
-        // idle rounds at the tail.
-        if (everHadSentinel && !res.hasSentinel) {
-          break
-        }
       }
-
-      // 4. Adaptive event-driven wait for new batch to load and settle into DOM
-      const roundBudget = (round <= 2 || res.hasSentinel) ? 800 : 500
-      const maxWait = Math.min(roundBudget, Math.max(250, deadline.remainingMs() - 4000))
-      await this.waitForSentinelBatch(page, res.cardsCount, res.htmlLength, maxWait)
     }
   }
 

@@ -11,6 +11,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
+import { parseHTML } from 'linkedom'
 import {
   CARD_ITEMS_SELECTOR,
   MICRO_CLIP_VIEWPORT,
@@ -176,6 +177,69 @@ describe('scrollIntoViewNative', () => {
     expect(script).toContain(SENTINEL_SELECTOR)
     expect(script).toContain(CARD_ITEMS_SELECTOR)
     expect(() => new Function(`return ${script}`)).not.toThrow()
+  })
+
+  it('reports scrolled=false when scrollIntoView causes no scrollY or ancestor scrollTop delta', async () => {
+    const { document } = parseHTML('<!doctype html><html><body><div class="scroller"><div class="sentinel"></div></div></body></html>')
+    const sentinel = document.querySelector('.sentinel') as unknown as { scrollIntoView: () => void }
+    sentinel.scrollIntoView = () => {} // already at bottom / non-scrollable
+
+    const page = {
+      evaluate: async (script: string) => new Function('document', 'window', `return (${script})`)(document, { scrollY: 0 }),
+    } as unknown as CdpPage
+
+    const res = await scrollIntoViewNative(page)
+    expect(res.hasSentinel).toBe(true)
+    expect(res.scrolled).toBe(false)
+  })
+
+  it('reports scrolled=true when scrollIntoView moves an ancestor scroll container scrollTop', async () => {
+    const { document } = parseHTML('<!doctype html><html><body><div class="scroller"><div class="sentinel"></div></div></body></html>')
+    const scroller = document.querySelector('.scroller') as unknown as { scrollTop: number }
+    scroller.scrollTop = 0
+    const sentinel = document.querySelector('.sentinel') as unknown as { scrollIntoView: () => void }
+    sentinel.scrollIntoView = () => { scroller.scrollTop = 1200 }
+
+    const page = {
+      evaluate: async (script: string) => new Function('document', 'window', `return (${script})`)(document, { scrollY: 0 }),
+    } as unknown as CdpPage
+
+    const res = await scrollIntoViewNative(page)
+    expect(res.hasSentinel).toBe(true)
+    expect(res.scrolled).toBe(true)
+  })
+
+  it('reports scrolled=true when scrollIntoView moves window.scrollY', async () => {
+    const { document } = parseHTML('<!doctype html><html><body><main><p>item</p></main></body></html>')
+    const fakeWin = { scrollY: 0 }
+    const target = document.querySelector('main p') as unknown as { scrollIntoView: () => void }
+    target.scrollIntoView = () => { fakeWin.scrollY = 850 }
+
+    const page = {
+      evaluate: async (script: string) => new Function('document', 'window', `return (${script})`)(document, fakeWin),
+    } as unknown as CdpPage
+
+    const res = await scrollIntoViewNative(page)
+    expect(res.scrolled).toBe(true)
+  })
+
+  it('does not treat a generic .loading spinner as an explicit sentinel when cards exist', async () => {
+    const { document } = parseHTML(
+      '<!doctype html><html><body><div class="loading-indicator"></div><div class="scroller"><div class="card">1</div><div class="card">2</div></div></body></html>',
+    )
+    const scroller = document.querySelector('.scroller') as unknown as { scrollTop: number }
+    scroller.scrollTop = 0
+    const cards = document.querySelectorAll('.card') as unknown as Array<{ scrollIntoView: () => void }>
+    cards[1]!.scrollIntoView = () => { scroller.scrollTop = 400 }
+
+    const page = {
+      evaluate: async (script: string) => new Function('document', 'window', `return (${script})`)(document, { scrollY: 0 }),
+    } as unknown as CdpPage
+
+    const res = await scrollIntoViewNative(page)
+    expect(res.cardsCount).toBe(2)
+    expect(res.hasSentinel).toBe(false)
+    expect(res.scrolled).toBe(true)
   })
 })
 

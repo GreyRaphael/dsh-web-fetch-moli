@@ -9,6 +9,7 @@
  * aborts, the in-page verdict probe, and the budget-aware SPA settle).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseHTML } from 'linkedom'
 import { WebError } from '@deepseek-ai/dsh-web'
 import { CHALLENGE_DOM_VERDICT_PROBE, classifyChallengeHtml } from '../src/challenge.ts'
 import type { ResolvedConfig } from '../src/config.ts'
@@ -1282,5 +1283,181 @@ describe('MoliFetchProvider SPA settle budget', () => {
     const result = await provider.fetch({ url: 'https://example.com/tight-budget' })
     expect(result.statusCode).toBe(200)
     expect(probeSession(provider).evaluatedScripts.some(script => script.includes(SETTLE_SCRIPT_MARKER))).toBe(false)
+  })
+})
+
+describe('MoliFetchProvider scroll & layout-free probe optimizations', () => {
+  it('never calls Page.captureScreenshot or layout-forcing innerText during settle/scroll/sparse checks', async () => {
+    const captureScreenshot = vi.fn().mockResolvedValue('')
+    const scripts: string[] = []
+    const sendCalls: string[] = []
+    let scrollCalls = 0
+    let batchWaitCalls = 0
+
+    class ScriptedScrollProvider extends MoliFetchProvider {
+      constructor() {
+        super(() => ({
+          backend: 'local', moliPath: '', cdpEndpoint: '', shareBrowserContext: true,
+          bypassCsp: true, ignoreCertificateErrors: false, autoScrollSentinel: true, denoise: true,
+          challengeWaitMs: 0, challengeRetries: 0,
+        }))
+      }
+
+      protected async openSession(): Promise<MoliBrowserSession> {
+        const page: CdpPage = {
+          goto: async () => fakeResponse({ html: ARTICLE_HTML }),
+          waitForLoadState: async () => {},
+          url: () => 'https://example.com/catalog',
+          content: async () => ARTICLE_HTML,
+          close: async () => {},
+          send: async (method) => { sendCalls.push(method); return {} },
+          captureScreenshot,
+          evaluate: async (script: string) => {
+            scripts.push(script)
+            if (script.includes('hasExplicitSentinel')) return false // run scroll loop
+            if (script.includes('scrollIntoView')) {
+              scrollCalls++
+              return { cardsCount: 0, hasSentinel: false, scrolled: true, htmlLength: 1000 }
+            }
+            if (script.includes('growthDetected')) {
+              batchWaitCalls++
+              return false // no growth -> should stop immediately without burning a 2nd wait
+            }
+            return false
+          },
+        }
+        const context: CdpContext = { newPage: async () => page, close: async () => {} }
+        const browser: CdpBrowser = { newContext: async () => context, close: async () => {} }
+        return { browser, context, page }
+      }
+    }
+
+    const result = await new ScriptedScrollProvider().fetch({ url: 'https://example.com/catalog' })
+    expect(result.statusCode).toBe(200)
+    // No obsolete Page.captureScreenshot(1x1) on Round 1 or later rounds.
+    expect(captureScreenshot).not.toHaveBeenCalled()
+    expect(sendCalls).not.toContain('Page.captureScreenshot')
+    // Respects waitForSentinelBatch returning false: 1 scroll + 1 wait, not 3 scrolls + 2 waits.
+    expect(scrollCalls).toBe(1)
+    expect(batchWaitCalls).toBe(1)
+    // Layout-free textContent/nodeValue probes instead of innerText.
+    for (const script of scripts) {
+      expect(script).not.toContain('.innerText')
+    }
+    // settleDynamicSpa throttles MutationObserver callbacks.
+    const settleScript = scripts.find(s => s.includes(SETTLE_SCRIPT_MARKER))
+    expect(settleScript).toBeDefined()
+    expect(settleScript).toContain('scheduleCheck')
+  })
+
+  it('skipScroll skips Wikipedia, Tailwind grid pages, and classic prose while keeping card catalogs and feeds', async () => {
+    // Capture the exact skipScroll script emitted by MoliFetchProvider.
+    let skipScrollScript = ''
+    class ProbeCaptureProvider extends FakeProvider {
+      protected override async openSession(): Promise<MoliBrowserSession> {
+        const session = await super.openSession()
+        const origEval = session.page.evaluate!
+        session.page.evaluate = async (script: string) => {
+          if (script.includes('hasExplicitSentinel')) skipScrollScript = script
+          return origEval(script)
+        }
+        return session
+      }
+    }
+    await new ProbeCaptureProvider().fetch({ url: 'https://example.com/probe' })
+    expect(skipScrollScript).toBeTruthy()
+
+    const evalSkip = (html: string): boolean => {
+      const { document } = parseHTML(html)
+      return Boolean(new Function('document', `return (${skipScrollScript})`)(document))
+    }
+
+    // 1. Wikipedia-like page (#mw-content-text, Tailwind/nav grids, stray .loading class) -> SKIP
+    const wikiParagraphs = Array.from({ length: 5 }, (_, i) =>
+      `<p>Wikipedia section ${i}: ${'detailed encyclopedia prose explaining history and mechanics. '.repeat(4)}</p>`).join('')
+    const wikiHtml = `<!doctype html><html><body>
+      <header><div class="grid"><div>A</div><div>B</div><div>C</div><div>D</div><div>E</div><div>F</div></div></header>
+      <div class="loading-indicator"></div>
+      <div id="mw-content-text"><div class="grid"><div>Box1</div><div>Box2</div></div>${wikiParagraphs}</div>
+      <footer><div class="grid"><div>F1</div><div>F2</div><div>F3</div><div>F4</div><div>F5</div><div>F6</div></div></footer>
+    </body></html>`
+    expect(evalSkip(wikiHtml)).toBe(true)
+
+    // 2. Tailwind static blog with 4-column feature grid + prose -> SKIP
+    const tailwindBlog = `<!doctype html><html><body>
+      <main><article><h1>Tailwind Guide</h1>
+        <div class="grid grid-cols-4"><div>1</div><div>2</div><div>3</div><div>4</div></div>
+        <p>${'Long technical explanation of utility-first styling and static rendering. '.repeat(6)}</p>
+        <p>${'Second paragraph providing more context on build-time CSS generation. '.repeat(6)}</p>
+        <p>${'Third paragraph finishing the documentation guide cleanly. '.repeat(6)}</p>
+      </article></main>
+    </body></html>`
+    expect(evalSkip(tailwindBlog)).toBe(true)
+
+    // 3. Bailian-like large card catalog (15 cards) -> DO NOT SKIP
+    const cards15 = Array.from({ length: 15 }, (_, i) => `<div class="card"><h3>Model ${i}</h3></div>`).join('')
+    expect(evalSkip(`<!doctype html><html><body><main><div class="grid">${cards15}</div></main></body></html>`)).toBe(false)
+
+    // 4. Page with explicit load-more sentinel -> DO NOT SKIP
+    expect(evalSkip(`<!doctype html><html><body><main>${wikiParagraphs}<div class="load-more-sentinel"></div></main></body></html>`)).toBe(false)
+
+    // 5. Page with ARIA feed -> DO NOT SKIP
+    expect(evalSkip(`<!doctype html><html><body><div role="feed">${wikiParagraphs}</div></body></html>`)).toBe(false)
+  })
+
+  it('survives a slow sentinel round (>800ms) where Round 1 times out and Round 2 has 0px scroll delta', async () => {
+    // Simulates Bailian when an API batch takes >800ms:
+    // - Round 1: scrolled=true, cardsCount=30, hasSentinel=true -> waitForSentinelBatch times out (false)
+    // - Round 2: scrolled=false (already at bottom), cardsCount=30, hasSentinel=true -> MUST NOT break or double-count!
+    //   waitForSentinelBatch observes the delayed batch arriving -> returns true
+    // - Round 3: scrolled=true, cardsCount=60, hasSentinel=false (sentinel unmounted) -> converges cleanly!
+    const scrollSequence = [
+      { cardsCount: 30, hasSentinel: true, scrolled: true, htmlLength: 0 },
+      { cardsCount: 30, hasSentinel: true, scrolled: false, htmlLength: 0 },
+      { cardsCount: 60, hasSentinel: false, scrolled: true, htmlLength: 0 },
+    ]
+    const waitSequence = [false, true]
+    let scrollIdx = 0
+    let waitIdx = 0
+
+    class SlowSentinelProvider extends MoliFetchProvider {
+      constructor() {
+        super(() => ({
+          backend: 'local', moliPath: '', cdpEndpoint: '', shareBrowserContext: true,
+          bypassCsp: true, ignoreCertificateErrors: false, autoScrollSentinel: true, denoise: true,
+          challengeWaitMs: 0, challengeRetries: 0,
+        }))
+      }
+
+      protected async openSession(): Promise<MoliBrowserSession> {
+        const page: CdpPage = {
+          goto: async () => fakeResponse({ html: ARTICLE_HTML }),
+          waitForLoadState: async () => {},
+          url: () => 'https://example.com/bailian',
+          content: async () => ARTICLE_HTML,
+          close: async () => {},
+          evaluate: async (script: string) => {
+            if (script.includes('hasExplicitSentinel')) return false
+            if (script.includes('scrollIntoView')) {
+              return scrollSequence[scrollIdx++] ?? { cardsCount: 60, hasSentinel: false, scrolled: false, htmlLength: 0 }
+            }
+            if (script.includes('growthDetected')) {
+              return waitSequence[waitIdx++] ?? false
+            }
+            return false
+          },
+        }
+        const context: CdpContext = { newPage: async () => page, close: async () => {} }
+        const browser: CdpBrowser = { newContext: async () => context, close: async () => {} }
+        return { browser, context, page }
+      }
+    }
+
+    const result = await new SlowSentinelProvider().fetch({ url: 'https://example.com/bailian' })
+    expect(result.statusCode).toBe(200)
+    // All 3 scroll rounds ran (Round 2 did NOT prematurely abort on scrolled=false or double-counted unchangedRounds),
+    // and Round 3 exited immediately after detecting sentinel unmount without a 3rd wait.
+    expect(scrollIdx).toBe(3)
+    expect(waitIdx).toBe(2)
   })
 })
