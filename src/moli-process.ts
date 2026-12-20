@@ -52,6 +52,7 @@ export class MoliProcessManager {
   private child: ChildProcess | undefined
   private endpoint: string | undefined
   private lastHealthyAt = 0
+  private healthCheck: { child: ChildProcess; promise: Promise<boolean> } | undefined
   private starting: Promise<string> | undefined
   private startGeneration = 0
   private stderrBuffer: string[] = []
@@ -70,27 +71,56 @@ export class MoliProcessManager {
    * @throws after {@link stop} was called — a disposed manager must never
    *   spawn a new daemon nothing will own afterwards (orphan leak).
    */
-  async ensure(moliPath: string, maxConcurrency?: number): Promise<string> {
+  async ensure(moliPath: string, _maxConcurrency?: number): Promise<string> {
     if (this.disposed) {
       throw new Error('moli process manager is disposed; cannot start a new daemon')
     }
 
     if (this.child && this.endpoint) {
-      const alive = this.child.exitCode === null && this.child.signalCode === null
+      const currentChild = this.child
+      const currentEndpoint = this.endpoint
+      const alive = currentChild.exitCode === null && currentChild.signalCode === null
       if (alive && Date.now() - this.lastHealthyAt < HEALTH_CHECK_TTL_MS) {
-        return this.endpoint
+        return currentEndpoint
       }
-      const isLive = alive && await checkCdpEndpointHealthy(this.endpoint, 500)
-      if (isLive) {
-        this.lastHealthyAt = Date.now()
-        return this.endpoint
+      let isLive = false
+      if (alive) {
+        // Deduplicate concurrent health probes for the same daemon after TTL expiry.
+        if (this.healthCheck?.child !== currentChild) {
+          const probe = this.checkEndpointHealthy(currentEndpoint, 500).finally(() => {
+            if (this.healthCheck?.promise === probe) this.healthCheck = undefined
+          })
+          this.healthCheck = { child: currentChild, promise: probe }
+        }
+        isLive = await this.healthCheck.promise
       }
-      // Stale or dead process. Stop only this child; the manager remains
-      // reusable so ensure() can recover by starting a fresh daemon.
-      await this.stop()
-      // A concurrent dispose may have raced the recoverable stop.
       if (this.disposed) {
         throw new Error('moli process manager is disposed; cannot start a new daemon')
+      }
+      if (isLive && this.child === currentChild && this.endpoint === currentEndpoint) {
+        this.lastHealthyAt = Date.now()
+        return currentEndpoint
+      }
+      // Stale or dead process. Stop only if this exact child is still registered;
+      // a concurrent caller or explicit stop() may already have swapped in a
+      // replacement daemon, which a late probe must never kill.
+      if (this.child === currentChild) {
+        await this.stop()
+        // A concurrent dispose may have raced the recoverable stop.
+        if (this.disposed) {
+          throw new Error('moli process manager is disposed; cannot start a new daemon')
+        }
+      }
+      // If a concurrent caller already finished bringing up a fresh replacement
+      // while we were probing or stopping the stale daemon, reuse it immediately.
+      if (
+        this.child
+        && this.child !== currentChild
+        && this.endpoint
+        && this.child.exitCode === null
+        && this.child.signalCode === null
+      ) {
+        return this.endpoint
       }
     }
 
@@ -100,14 +130,21 @@ export class MoliProcessManager {
     const startAttempt = (async () => {
       try {
         const port = await getFreePort()
+        if (this.disposed) {
+          throw new Error('moli process manager is disposed; cannot start a new daemon')
+        }
+        if (this.startGeneration !== generation) {
+          throw new Error('moli serve start was superseded by a stop() or a replacement; retry ensure() to join the live daemon')
+        }
         const endpoint = `http://127.0.0.1:${port}`
         this.stderrBuffer = []
 
-        const args = ['serve', '--host', '127.0.0.1', '--port', String(port), '--layout', '--resource']
-        if (typeof maxConcurrency === 'number' && maxConcurrency > 0) {
-          args.push('--http-max-concurrent', String(maxConcurrency))
-          args.push('--http-max-host-connections', String(maxConcurrency))
-        }
+        // Keep --layout for on-demand SPA scroll geometry, but omit --resource
+        // (optional images/fonts/media are unnecessary for HTML->Markdown fetch)
+        // and omit --http-max-concurrent / --http-max-host-connections so Moli
+        // keeps its native 256 / 32 subresource pool instead of throttling to
+        // page-level maxConcurrency.
+        const args = ['serve', '--host', '127.0.0.1', '--port', String(port), '--layout']
 
         const child = this.spawnDaemon(moliPath, args)
         this.child = child
@@ -130,6 +167,7 @@ export class MoliProcessManager {
             this.child = undefined
             this.endpoint = undefined
             this.lastHealthyAt = 0
+            if (this.healthCheck?.child === child) this.healthCheck = undefined
           }
         })
 
@@ -138,6 +176,7 @@ export class MoliProcessManager {
             this.child = undefined
             this.endpoint = undefined
             this.lastHealthyAt = 0
+            if (this.healthCheck?.child === child) this.healthCheck = undefined
           }
         })
 
@@ -162,7 +201,7 @@ export class MoliProcessManager {
             const errOutput = this.stderrBuffer.join('')
             throw new Error(`moli serve exited prematurely with code ${code}: ${errOutput}`)
           }
-          if (await checkCdpEndpointHealthy(endpoint, 200)) {
+          if (await this.checkEndpointHealthy(endpoint, 200)) {
             ready = true
             break
           }
@@ -216,6 +255,7 @@ export class MoliProcessManager {
     this.child = undefined
     this.endpoint = undefined
     this.lastHealthyAt = 0
+    this.healthCheck = undefined
     this.starting = undefined
 
     if (!child) return
@@ -249,6 +289,14 @@ export class MoliProcessManager {
   async dispose(): Promise<void> {
     this.disposed = true
     await this.stop()
+  }
+
+  /**
+   * Probe CDP endpoint readiness. Protected seam so tests can script health
+   * transitions deterministically without mocking global fetch.
+   */
+  protected checkEndpointHealthy(endpoint: string, timeoutMs: number): Promise<boolean> {
+    return checkCdpEndpointHealthy(endpoint, timeoutMs)
   }
 
   /**

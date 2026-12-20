@@ -55,13 +55,15 @@ describe('MoliProcessManager disposal and cleanup', () => {
    */
   class FakeDaemonManager extends MoliProcessManager {
     children: ChildProcess[] = []
+    spawnedArgs: string[][] = []
 
     /** The stay-alive script for the child about to be spawned. */
     protected daemonCode(_index: number): string {
       return FAKE_DAEMON_CODE
     }
 
-    protected spawnDaemon(_moliPath: string, _args: string[]): ChildProcess {
+    protected spawnDaemon(_moliPath: string, args: string[]): ChildProcess {
+      this.spawnedArgs.push([...args])
       const child = spawn(process.execPath, ['-e', this.daemonCode(this.children.length)], {
         stdio: ['ignore', 'pipe', 'pipe'],
       })
@@ -348,5 +350,113 @@ describe('MoliProcessManager disposal and cleanup', () => {
       if (stubborn.exitCode !== null || stubborn.signalCode !== null) return resolve()
       stubborn.once('exit', () => resolve())
     })
+  })
+
+  it('spawns moli serve with --layout only and decouples HTTP limits from page maxConcurrency', { timeout: 10_000 }, async () => {
+    class InstantHealthyManager extends FakeDaemonManager {
+      protected override checkEndpointHealthy(): Promise<boolean> {
+        return Promise.resolve(true)
+      }
+    }
+    const manager = new InstantHealthyManager()
+    try {
+      const endpoint = await manager.ensure('/fake/moli', 4)
+      expect(endpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+      expect(manager.spawnedArgs).toHaveLength(1)
+      const args = manager.spawnedArgs[0]!
+      expect(args[0]).toBe('serve')
+      expect(args).toContain('--host')
+      expect(args).toContain('127.0.0.1')
+      expect(args).toContain('--port')
+      expect(args).toContain('--layout')
+      expect(args).not.toContain('--resource')
+      expect(args).not.toContain('-r')
+      expect(args).not.toContain('--http-max-concurrent')
+      expect(args).not.toContain('--http-max-host-connections')
+    } finally {
+      await manager.stop()
+      await manager.killAll()
+    }
+  })
+
+  it('deduplicates concurrent health probes after TTL expiry when daemon is healthy', { timeout: 10_000 }, async () => {
+    let releaseProbe!: (healthy: boolean) => void
+    let probeCalls = 0
+    let readyMode = true
+
+    class ScriptedHealthManager extends FakeDaemonManager {
+      protected override checkEndpointHealthy(): Promise<boolean> {
+        if (readyMode) return Promise.resolve(true)
+        probeCalls++
+        return new Promise<boolean>(resolve => { releaseProbe = resolve })
+      }
+    }
+
+    const manager = new ScriptedHealthManager()
+    try {
+      const endpoint = await manager.ensure('/fake/moli', 4)
+      // Force TTL expiry so the next ensure() calls must re-probe health.
+      ;(manager as unknown as { lastHealthyAt: number }).lastHealthyAt = 0
+      readyMode = false
+
+      const p1 = manager.ensure('/fake/moli', 4)
+      const p2 = manager.ensure('/fake/moli', 4)
+      const p3 = manager.ensure('/fake/moli', 4)
+
+      await new Promise(resolve => { setImmediate(resolve) })
+      expect(probeCalls).toBe(1)
+
+      releaseProbe(true)
+      expect(await Promise.all([p1, p2, p3])).toEqual([endpoint, endpoint, endpoint])
+      expect(manager.children).toHaveLength(1)
+    } finally {
+      await manager.stop()
+      await manager.killAll()
+    }
+  })
+
+  it('concurrent TTL-expiry recovery does not kill or duplicate a fresh replacement daemon', { timeout: 15_000 }, async () => {
+    let failFirstEndpoint = ''
+    let probeCalls = 0
+
+    class LingeringRecoveryManager extends LingeringFirstDaemonManager {
+      protected override checkEndpointHealthy(endpoint: string): Promise<boolean> {
+        if (endpoint === failFirstEndpoint) {
+          probeCalls++
+          return new Promise(resolve => { setTimeout(() => resolve(false), 30) })
+        }
+        return Promise.resolve(true)
+      }
+    }
+
+    const manager = new LingeringRecoveryManager()
+    try {
+      const firstEndpoint = await manager.ensure('/fake/moli', 4)
+      await waitForDaemonReady(manager.children[0])
+
+      // Expire TTL and make the first daemon's endpoint fail health probes.
+      // Because children[0] lingers 400ms on SIGTERM while children[1] becomes
+      // ready immediately, a naive concurrent stop() would either kill
+      // children[1] or spawn a third daemon after stop() finishes.
+      failFirstEndpoint = firstEndpoint
+      ;(manager as unknown as { lastHealthyAt: number }).lastHealthyAt = 0
+
+      const results = await Promise.all([
+        manager.ensure('/fake/moli', 4),
+        manager.ensure('/fake/moli', 4),
+        manager.ensure('/fake/moli', 4),
+      ])
+
+      expect(probeCalls).toBe(1)
+      expect(manager.children).toHaveLength(2)
+      expect(results[0]).not.toBe(firstEndpoint)
+      expect(results).toEqual([results[0], results[0], results[0]])
+      expect(manager.childRef).toBe(manager.children[1])
+      expect(manager.children[1]?.exitCode).toBeNull()
+      expect(manager.children[1]?.signalCode).toBeNull()
+    } finally {
+      await manager.stop()
+      await manager.killAll()
+    }
   })
 })
