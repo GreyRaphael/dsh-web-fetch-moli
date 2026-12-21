@@ -654,36 +654,55 @@ export const BAILIAN_STATE_EXPR = `(() => {
 
 /**
  * In-page scroll expression using W3C scrollIntoView({ block }).
+ *
+ * Aligns with `src/hooks.ts`: avoids reading `scrollHeight`/`clientHeight`
+ * before or after `scrollIntoView()` so Moli's append-only incremental scroll
+ * fast path is preserved rather than forcing a full layout flush every round.
  */
 export function buildScrollExpr(block = 'end') {
   return `(() => {
     const cards = document.querySelectorAll(${JSON.stringify(SELECTORS.cards)});
     const sentinel = document.querySelector(${JSON.stringify(SELECTORS.sentinel)});
-    let scroller = document.querySelector(${JSON.stringify(SELECTORS.scrollerPrimary)});
-    if (!scroller || scroller.scrollHeight <= scroller.clientHeight) {
-      const grid = document.querySelector(${JSON.stringify(SELECTORS.grid)});
-      let p = grid ? grid.parentElement : null;
-      while (p && p !== document.body && p !== document.documentElement) {
-        if (p.scrollHeight > p.clientHeight + 20) { scroller = p; break; }
-        p = p.parentElement;
-      }
-      if (!scroller) scroller = document.scrollingElement || document.documentElement;
-    }
     const target = (cards.length > 0 ? cards[cards.length - 1] : null) || sentinel;
-    const before = scroller ? Math.round(scroller.scrollTop) : -1;
+    const primaryScroller = document.querySelector(${JSON.stringify(SELECTORS.scrollerPrimary)});
+    const prevWinY = typeof window !== 'undefined' ? (window.scrollY || 0) : 0;
+    const ancestors = [];
+    const prevTops = [];
+    if (target) {
+      for (let p = target.parentElement; p; p = p.parentElement) {
+        ancestors.push(p);
+        prevTops.push(p.scrollTop || 0);
+      }
+    }
+    let before = primaryScroller ? Math.round(primaryScroller.scrollTop || 0) : Math.round(prevWinY);
     let didScroll = false;
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ block: ${JSON.stringify(block)} });
-      didScroll = true;
     }
-    const after = scroller ? Math.round(scroller.scrollTop) : -1;
+    const nextWinY = typeof window !== 'undefined' ? (window.scrollY || 0) : 0;
+    let after = primaryScroller ? Math.round(primaryScroller.scrollTop || 0) : Math.round(nextWinY);
+    if (primaryScroller && after !== before) {
+      didScroll = true;
+    } else if (nextWinY !== prevWinY) {
+      before = Math.round(prevWinY);
+      after = Math.round(nextWinY);
+      didScroll = true;
+    } else {
+      for (let i = 0; i < ancestors.length; i++) {
+        const nextTop = ancestors[i].scrollTop || 0;
+        if (nextTop !== prevTops[i]) {
+          before = Math.round(prevTops[i]);
+          after = Math.round(nextTop);
+          didScroll = true;
+          break;
+        }
+      }
+    }
     return {
       didScroll,
       hasSentinel: Boolean(sentinel),
       before,
       after,
-      scrollHeight: scroller ? Math.round(scroller.scrollHeight) : 0,
-      clientHeight: scroller ? Math.round(scroller.clientHeight) : 0,
       cardsBeforeWait: cards.length,
     };
   })()`;
