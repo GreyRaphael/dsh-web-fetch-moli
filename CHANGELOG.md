@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-12-21
+
+### Performance
+
+- **守护进程启动参数优化与 TTL 过期并发停机竞态修复（`71371ed`）**：
+  - `src/moli-process.ts`：移除 `moli serve` 启动参数中无条件的 `--resource`（文本/Markdown 抓取无需拉取图片、字体、音视频等可选子资源，保留 `--layout`），并解耦 `--http-max-concurrent` / `--http-max-host-connections` 与页面并发数 `maxConcurrency`，保留 Moli 原生 `256 / 32` 子资源连接池上限。
+  - 修复 10s 健康检查 TTL 过期后并发 `ensure()` 触发重复探活与 `stop()` 误杀新守护进程的竞态，新增单进程探活去重与所有权校验（覆盖 3 项新单测）。
+- **抓取编排、滚动快路径与无布局探针优化（`0ffc77d`）**：
+  - `src/provider.ts`、`src/hooks.ts`：移除 `runSentinelRounds` 中过时的首轮 `Page.captureScreenshot(1x1)`（保留公共导出兼容），保护 Moli 的增量滚动快路径。
+  - `scrollIntoViewNative` 通过 `window.scrollY` 与祖先 `scrollTop` 差值检测真实滚动位移（不预读 `scrollHeight`/`clientHeight`），使不可滚或已触底页面立即收敛；引入 `EXPLICIT_SENTINEL_SELECTOR` 收紧 `skipScroll` 误判（跳过 Wikipedia、Tailwind 网格及常规静态页），消费 `waitForSentinelBatch` 布尔返回值并消除慢速哨兵轮次的双重计数与误中断。
+  - 为 `settleDynamicSpa` 的 `MutationObserver` 增加 50ms 节流并前置静默窗口判断，同时将 `settleDynamicSpa`/`skipScroll`/`isSparse` 中全部 5 处 `.innerText` 替换为无布局开销的 `VISIBLE_TEXT_LEN_FN`（跳过 `<script>`/`<style>`/`<noscript>`/`<template>`/`<svg>`）。
+- **Markdown 去噪短路、Cloudflare 探针快速路径与 CDP 定时器清理（`eb8fcaa`）**：
+  - `src/markdown.ts`：在 `prepareDomTree` 单遍 DFS 中统计非卡片正文长度，目录页（`cardLikeCount >= 5 && nonCardProseLen < 1000`）提前短路跳过 `cloneNode` + `Readability`（895KB / 800 卡片微基准 `329.7ms → 95.7ms`，提速 `3.45×`），同时保留长正文附带相关卡片场景下的 Readability 提取。
+  - `src/challenge.ts`：`CHALLENGE_DOM_VERDICT_PROBE` 增加低成本实时 DOM 快捷路径（优先通过标题、DOM 选择器与 `<script>` 轻量扫描判定），正常 Cloudflare 200 页面实现 **0 次** `documentElement.innerHTML` 序列化，并在所有挑战/封禁/代码块夹具上与 `classifyChallengeHtml` 保持 100% 一致。
+  - `src/cdp-client.ts`：`NativeCdpPage.close()` 立即清理 `domContentWaiters`/`loadWaiters` 并取消在途 `goto()`/`waitForLoadState()` 的 250ms 轮询与超时定时器（消除中止请求泄漏定时器），新增 `evaluateWithTimeout` 及时清理 800ms 竞态定时器，并移除未使用的 `Runtime.enable`。
+- **对齐基准脚本的增量滚动快路径（`106a804`）**：
+  - `benchmarks/cdp_common.mjs`：移除 `buildScrollExpr` 在 `scrollIntoView()` 前后读取 `scrollHeight`/`clientHeight` 的逻辑，改为与 `src/hooks.ts` 一致的 `scrollTop`/`scrollY` 位移检测，真实反映生产增量滚动路径。
+
+### Added
+
+- **本地原生 CDP 基准测试与排版剖析套件（`e5df81a`）**：
+  - 新增零依赖的百炼无限滚动对比基准（`pnpm bench:moli` / `pnpm bench:chromium` / `pnpm bench:compare`）与 Moli 排版阶段剖析脚本（`pnpm bench:profile`，`benchmarks/` 仅用于本地测试，不包含在发布 tarball 中）。
+
+### Benchmark Highlights
+
+- **端到端 `MoliFetchProvider` 百炼 135 张模型卡片抓取**（含守护进程冷启动 + CDP + 无限滚动 + Markdown 去噪）：搭配 Moli `1.1.11` 降至 **`10.61s`**，搭配 Moli `v1.1.12` 降至 **`10.55s–10.91s`**（较优化前原生 CDP Moli 基线 `13.75s` 缩短 `~23%`，与 Chromium 原生 CDP `10.08s` 持平且内存约为一半），完整输出 135/135 卡片与 `47,053` 字符无截断 GFM。
+- **常规静态页零滚动空等**：`https://example.com/` 降至 **`775ms`**（搭配 Moli `1.1.11` `883ms`，`-12.2%`）；`https://www.rust-lang.org/` 降至 **`1,491ms`**（搭配 Moli `1.1.11` `2,039ms`，`-26.9%`）。
+- **无预读 `scrollHeight` 增量滚动路径**：百炼滚动总耗时由 `4,136–5,294ms` 降至 **`353–412ms`**（约 `12×` 提速），第 2–8 轮单轮滚动 `4–14ms`（合计 `49ms` vs 基线 `71ms`，`-31.0%`），原生 CDP 最短完成 **`9.89s`**。
+- **已填充 HTTP 缓存（1,020 条 / 109 MiB）+ 隔离上下文**：搭配 Moli `v1.1.12` 热抓取延迟由 `275ms` 降至 **`55ms`**（`5.0×` 提速）。
+
 ## [0.10.0] - 2026-12-13
 
 ### Breaking Changes
