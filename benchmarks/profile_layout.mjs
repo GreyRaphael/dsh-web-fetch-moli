@@ -132,27 +132,48 @@ function stats(values) {
   };
 }
 
-function parseLayoutPassLine(line) {
-  const numField = (key) => {
-    const m = line.match(new RegExp(`${key}=([0-9]+)`));
-    return m ? Number(m[1]) : null;
-  };
-  const strField = (key) => {
-    const m = line.match(new RegExp(`${key}=(?:"([^"]+)"|([^\\s]+))`));
-    return m ? (m[1] ?? m[2]) : null;
-  };
+function parseNumField(line, key) {
+  const m = line.match(new RegExp(`${key}=([0-9]+)`));
+  return m ? Number(m[1]) : null;
+}
 
-  const totalUs = numField('total_us');
+function parseStrField(line, key) {
+  const m = line.match(new RegExp(`${key}=(?:"([^"]+)"|([^\\s]+))`));
+  return m ? (m[1] ?? m[2]) : null;
+}
+
+function parseLayoutPassLine(line) {
+  const totalUs = parseNumField(line, 'total_us');
   if (totalUs === null) return null;
 
   return {
-    stage: strField('stage') || 'layout_pass',
-    reason: strField('reason') || 'unknown',
+    stage: parseStrField(line, 'stage') || 'layout_pass',
+    reason: parseStrField(line, 'reason') || 'unknown',
     total_ms: totalUs / 1000,
-    box_tree_ms: (numField('box_tree_us') ?? 0) / 1000,
-    inline_preparation_ms: (numField('inline_preparation_us') ?? 0) / 1000,
-    numeric_layout_ms: (numField('numeric_layout_us') ?? 0) / 1000,
-    box_count: numField('box_count') ?? 0,
+    box_tree_ms: (parseNumField(line, 'box_tree_us') ?? 0) / 1000,
+    inline_preparation_ms: (parseNumField(line, 'inline_preparation_us') ?? 0) / 1000,
+    numeric_layout_ms: (parseNumField(line, 'numeric_layout_us') ?? 0) / 1000,
+    box_count: parseNumField(line, 'box_count') ?? 0,
+  };
+}
+
+function parsePreResolveLine(line) {
+  const totalUs = parseNumField(line, 'total_us');
+  if (totalUs === null) return null;
+  const visited = parseNumField(line, 'visited') ?? 0;
+  const resolvedCount = parseNumField(line, 'resolved_count') ?? 0;
+  const sharedHits = parseNumField(line, 'shared_hits') ?? 0;
+  const skippedCount = parseNumField(line, 'skipped_count') ?? 0;
+  const hitRatePct = resolvedCount > 0 ? Number(((sharedHits / resolvedCount) * 100).toFixed(1)) : 0;
+
+  return {
+    document: parseNumField(line, 'document'),
+    visited,
+    resolved_count: resolvedCount,
+    shared_hits: sharedHits,
+    skipped_count: skippedCount,
+    hit_rate_pct: hitRatePct,
+    total_ms: Number((totalUs / 1000).toFixed(2)),
   };
 }
 
@@ -160,6 +181,7 @@ async function runProfile(opts) {
   const bin = resolveMoliBin(opts.moliBin);
   const binVersion = getBinaryVersion(bin);
   const layoutPasses = [];
+  const preResolvePasses = [];
   const otherStages = new Map();
 
   console.log(`Profiling Moli (${binVersion}) at ${bin}${opts.moliResource ? ' [-l -r]' : ' [-l]'}`);
@@ -189,6 +211,20 @@ async function runProfile(opts) {
           );
         }
         return;
+      }
+      if (line.includes('stage="layout_pre_resolve_styles"') && line.includes('total_us=')) {
+        const pr = parsePreResolveLine(line);
+        if (pr) {
+          preResolvePasses.push(pr);
+          if (opts.showRawStages) {
+            console.log(
+              `  [pre_resolve #${String(preResolvePasses.length).padStart(2)}] ` +
+              `visited=${pr.visited}, resolved=${pr.resolved_count}, ` +
+              `shared_hits=${pr.shared_hits} (${pr.hit_rate_pct.toFixed(1)}%), ` +
+              `skipped=${pr.skipped_count}, total=${pr.total_ms.toFixed(1)}ms`
+            );
+          }
+        }
       }
       if (line.includes('stage="')) {
         const sm = line.match(/stage="([^"]+)"/);
@@ -296,6 +332,29 @@ async function runProfile(opts) {
       Object.entries(byReason).map(([k, arr]) => [k, stats(arr)])
     );
 
+    const preResolveTotalMs = stats(preResolvePasses.map(p => p.total_ms));
+    const preResolveVisitedSum = preResolvePasses.reduce((s, p) => s + p.visited, 0);
+    const preResolveResolvedSum = preResolvePasses.reduce((s, p) => s + p.resolved_count, 0);
+    const preResolveSharedHitsSum = preResolvePasses.reduce((s, p) => s + p.shared_hits, 0);
+    const preResolveSkippedSum = preResolvePasses.reduce((s, p) => s + p.skipped_count, 0);
+    const preResolveHitRatePct = preResolveResolvedSum > 0
+      ? Number(((preResolveSharedHitsSum / preResolveResolvedSum) * 100).toFixed(1))
+      : 0;
+    const preResolvePeak = preResolvePasses.reduce(
+      (best, p) => (!best || p.resolved_count > best.resolved_count ? p : best),
+      null
+    );
+    const combinedLayoutAndPreResolveMs = Number((totalStats.sum + preResolveTotalMs.sum).toFixed(2));
+    const preResolveSummary = {
+      total_ms: preResolveTotalMs,
+      visited_sum: preResolveVisitedSum,
+      resolved_sum: preResolveResolvedSum,
+      shared_hits_sum: preResolveSharedHitsSum,
+      skipped_sum: preResolveSkippedSum,
+      weighted_hit_rate_pct: preResolveHitRatePct,
+      peak_resolved_pass: preResolvePeak,
+    };
+
     const otherStagesSummary = Object.fromEntries(
       [...otherStages.entries()].map(([k, v]) => [k, { count: v.count, total_ms: Number(v.total_ms.toFixed(2)) }])
     );
@@ -304,14 +363,39 @@ async function runProfile(opts) {
     console.log(`Cards: ${cards} (${exhaustionReason}) | Wall: ${totalWallS}s | Peak RSS: ${mem.peak_rss_mb} MB`);
     if (layoutPasses.length > 0) {
       console.log(`Layout passes: ${totalStats.count} | Sum: ${totalStats.sum}ms | Min/Med/Mean/Max: ${totalStats.min}/${totalStats.median}/${totalStats.mean}/${totalStats.max}ms | Max boxes: ${maxBoxes}`);
-      console.log(`  box_tree sum:          ${boxTreeStats.sum}ms (mean ${boxTreeStats.mean}ms)`);
-      console.log(`  inline_preparation sum: ${inlineStats.sum}ms (mean ${inlineStats.mean}ms)`);
-      console.log(`  numeric_layout sum:    ${numericStats.sum}ms (mean ${numericStats.mean}ms)`);
+      console.log(`  box_tree sum:          ${boxTreeStats.sum}ms (mean ${boxTreeStats.mean}ms, max ${boxTreeStats.max}ms)`);
+      console.log(`  inline_preparation sum: ${inlineStats.sum}ms (mean ${inlineStats.mean}ms, max ${inlineStats.max}ms)`);
+      console.log(`  numeric_layout sum:    ${numericStats.sum}ms (mean ${numericStats.mean}ms, max ${numericStats.max}ms)`);
       for (const [reason, st] of Object.entries(reasonSummary)) {
         console.log(`  reason=${reason}: count=${st.count}, sum=${st.sum}ms, mean=${st.mean}ms, max=${st.max}ms`);
       }
     } else {
       console.log('No stage="layout_pass" lines emitted by this Moli binary (ensure binary includes moli_cpu_profile instrumentation).');
+    }
+    if (preResolvePasses.length > 0) {
+      console.log(
+        `layout_pre_resolve_styles: count=${preResolveTotalMs.count} | Sum: ${preResolveTotalMs.sum}ms ` +
+        `| Max: ${preResolveTotalMs.max}ms | layout_pass+pre_resolve: ${combinedLayoutAndPreResolveMs}ms`
+      );
+      console.log(
+        `  StyleSharingCache: shared_hits=${preResolveSharedHitsSum}/${preResolveResolvedSum} ` +
+        `(${preResolveHitRatePct.toFixed(1)}%), skipped=${preResolveSkippedSum}`
+      );
+      if (preResolvePeak) {
+        console.log(
+          `  Peak pass: visited=${preResolvePeak.visited}, resolved=${preResolvePeak.resolved_count}, ` +
+          `shared_hits=${preResolvePeak.shared_hits} (${preResolvePeak.hit_rate_pct.toFixed(1)}%), ` +
+          `skipped=${preResolvePeak.skipped_count}, total=${preResolvePeak.total_ms}ms`
+        );
+      }
+      const tail = preResolvePasses.slice(-6);
+      console.log('  Tail passes:');
+      for (const pr of tail) {
+        console.log(
+          `    visited=${pr.visited} resolved=${pr.resolved_count} skipped=${pr.skipped_count} ` +
+          `shared_hits=${pr.shared_hits} (${pr.hit_rate_pct.toFixed(1)}%) total=${pr.total_ms}ms`
+        );
+      }
     }
     if (otherStages.size > 0) {
       console.log('Other moli_cpu_profile stages:');
@@ -331,6 +415,7 @@ async function runProfile(opts) {
       exhaustion_reason: exhaustionReason,
       wall_clock_s: totalWallS,
       peak_rss_mb: mem.peak_rss_mb,
+      combined_layout_and_pre_resolve_ms: combinedLayoutAndPreResolveMs,
       layout_pass_summary: {
         total_ms: totalStats,
         box_tree_ms: boxTreeStats,
@@ -339,6 +424,8 @@ async function runProfile(opts) {
         max_box_count: maxBoxes,
         by_reason: reasonSummary,
       },
+      pre_resolve_summary: preResolveSummary,
+      pre_resolve_passes: preResolvePasses,
       other_stages: otherStagesSummary,
       passes: layoutPasses,
     };
