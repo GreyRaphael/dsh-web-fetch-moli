@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.2] - 2026-12-21
+
+### Added
+
+- **排版剖析脚本补充 `layout_pre_resolve_styles` 统计输出（`31506c0`）**：
+  - `benchmarks/profile_layout.mjs`：抽取共享字段解析辅助函数 `parseNumField` / `parseStrField`，新增 `parsePreResolveLine` 解析 Moli 输出的 `stage="layout_pre_resolve_styles"` 日志行。
+  - 新增 `StyleSharingCache` 命中率汇总（`shared_hits` / `resolved_count` 加权命中率 `weighted_hit_rate_pct`、`visited_sum`、`skipped_sum`）、峰值轮次（`peak_resolved_pass`）、最近 6 轮明细（`tail`）、`layout_pass + layout_pre_resolve_styles` 合计耗时（`combined_layout_and_pre_resolve_ms`），以及 `--show-raw-stages` 下的逐轮输出。
+  - 为 `box_tree`、`inline_preparation`、`numeric_layout` 汇总行补齐 `max` 最大耗时，并在 JSON 报告中写入 `combined_layout_and_pre_resolve_ms`、`pre_resolve_summary` 与 `pre_resolve_passes`。
+  - 注：`benchmarks/` 仅用于本地测试与性能剖析，不包含在发布 tarball 中；`src/` 运行时逻辑与 `v0.10.1` 保持一致。
+
 ## [0.10.1] - 2026-12-21
 
 ### Performance
