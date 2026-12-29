@@ -69,10 +69,6 @@ export interface CdpPage {
   mainFrame?(): unknown
   /** Send a raw CDP command directly to the page target session. */
   send?(method: string, params?: Record<string, unknown>): Promise<unknown>
-  /** Capture a micro-clip screenshot over CDP to trigger on-demand layout materialization in Moli. */
-  captureScreenshot?(options?: {
-    clip?: { x: number; y: number; width: number; height: number; scale: number }
-  }): Promise<string>
 }
 
 /**

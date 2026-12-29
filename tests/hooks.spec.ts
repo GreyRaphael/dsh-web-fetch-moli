@@ -6,17 +6,14 @@
  * still yields a fetchable page. That makes them easy to get wrong silently —
  * a swallowed error is indistinguishable from "the command worked" — and before
  * this file nothing in the suite touched them at all (the provider's fake page
- * defines no `send`/`captureScreenshot`, so every hook call in the provider
- * tests was a no-op).
+ * defines no `send`, so every hook call in the provider tests was a no-op).
  */
 
 import { describe, expect, it, vi } from 'vitest'
 import { parseHTML } from 'linkedom'
 import {
   CARD_ITEMS_SELECTOR,
-  MICRO_CLIP_VIEWPORT,
   SENTINEL_SELECTOR,
-  forceLayoutMaterialization,
   scrollIntoViewNative,
   setupPageHooks,
 } from '../src/hooks.ts'
@@ -101,30 +98,6 @@ describe('setupPageHooks', () => {
 
   it('resolves on a page double with no send method at all', async () => {
     await expect(setupPageHooks({} as CdpPage)).resolves.toBeUndefined()
-  })
-})
-
-describe('forceLayoutMaterialization', () => {
-  it('uses the 1x1 micro-clip so no full frame crosses the wire', async () => {
-    const captureScreenshot = vi.fn().mockResolvedValue({ data: '' })
-    const page = { captureScreenshot } as unknown as CdpPage
-    await forceLayoutMaterialization(page)
-    expect(captureScreenshot).toHaveBeenCalledWith({ clip: MICRO_CLIP_VIEWPORT })
-    // The clip is what keeps the response at ~96 bytes instead of a 400KB+ frame.
-    expect(MICRO_CLIP_VIEWPORT).toEqual({ x: 0, y: 0, width: 1, height: 1, scale: 1 })
-  })
-
-  it('falls back to the raw CDP command without captureScreenshot', async () => {
-    const page = recordingPage()
-    await forceLayoutMaterialization(page)
-    expect(paramsOf(page.calls, 'Page.captureScreenshot')).toEqual({ clip: MICRO_CLIP_VIEWPORT })
-  })
-
-  it('swallows a rejected screenshot', async () => {
-    const page = {
-      captureScreenshot: () => Promise.reject(new Error('capture failed')),
-    } as unknown as CdpPage
-    await expect(forceLayoutMaterialization(page)).resolves.toBeUndefined()
   })
 })
 

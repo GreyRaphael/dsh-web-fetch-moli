@@ -1331,7 +1331,6 @@ describe('MoliFetchProvider SPA settle budget', () => {
 
 describe('MoliFetchProvider scroll & layout-free probe optimizations', () => {
   it('never calls Page.captureScreenshot or layout-forcing innerText during settle/scroll/sparse checks', async () => {
-    const captureScreenshot = vi.fn().mockResolvedValue('')
     const scripts: string[] = []
     const sendCalls: string[] = []
     let scrollCalls = 0
@@ -1354,7 +1353,6 @@ describe('MoliFetchProvider scroll & layout-free probe optimizations', () => {
           content: async () => ARTICLE_HTML,
           close: async () => {},
           send: async (method) => { sendCalls.push(method); return {} },
-          captureScreenshot,
           evaluate: async (script: string) => {
             scripts.push(script)
             if (script.includes('hasExplicitSentinel')) return false // run scroll loop
@@ -1378,7 +1376,6 @@ describe('MoliFetchProvider scroll & layout-free probe optimizations', () => {
     const result = await new ScriptedScrollProvider().fetch({ url: 'https://example.com/catalog' })
     expect(result.statusCode).toBe(200)
     // No obsolete Page.captureScreenshot(1x1) on Round 1 or later rounds.
-    expect(captureScreenshot).not.toHaveBeenCalled()
     expect(sendCalls).not.toContain('Page.captureScreenshot')
     // Respects waitForSentinelBatch returning false: 1 scroll + 1 wait, not 3 scrolls + 2 waits.
     expect(scrollCalls).toBe(1)

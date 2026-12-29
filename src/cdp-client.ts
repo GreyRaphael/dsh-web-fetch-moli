@@ -57,11 +57,8 @@ export async function connectCdp(endpoint: string, timeoutMs = 30000): Promise<C
       ? wsUrl
       : `http://${wsUrl}`
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => { controller.abort() }, timeoutMs)
-
     try {
-      const versionRes = await fetch(`${httpOrigin}/json/version`, { signal: controller.signal })
+      const versionRes = await fetch(`${httpOrigin}/json/version`, { signal: AbortSignal.timeout(timeoutMs) })
       if (!versionRes.ok) {
         throw new Error(`HTTP ${versionRes.status}: ${versionRes.statusText}`)
       }
@@ -72,8 +69,6 @@ export async function connectCdp(endpoint: string, timeoutMs = 30000): Promise<C
       wsUrl = data.webSocketDebuggerUrl
     } catch (err: unknown) {
       throw new Error(`cannot connect to CDP endpoint at "${endpoint}": ${err instanceof Error ? err.message : String(err)}`)
-    } finally {
-      clearTimeout(timer)
     }
   }
 
@@ -438,14 +433,6 @@ export class NativeCdpPage implements CdpPage {
     return this.ctx.browser.send(method, params, this.sessionId, timeoutMs)
   }
 
-  async captureScreenshot(options?: {
-    clip?: { x: number; y: number; width: number; height: number; scale: number }
-  }): Promise<string> {
-    if (this.isClosed) throw new Error('Target closed')
-    const res = await this.send('Page.captureScreenshot', options ?? {}) as { data?: string }
-    return res?.data ?? ''
-  }
-
   url(): string {
     return this.currentUrl
   }
@@ -456,6 +443,133 @@ export class NativeCdpPage implements CdpPage {
 
   mainFrame(): unknown {
     return this.mainFrameId
+  }
+
+  /**
+   * Register a page-lifecycle waiter (`domcontentloaded`, `load`, or `networkidle`)
+   * with optional active `readyState` polling fallback and `close()` cancellation.
+   * Shared by {@link goto} and {@link waitForLoadState}.
+   */
+  private prepareLifecycleWait(
+    waitUntil: 'domcontentloaded' | 'load' | 'networkidle',
+    timeout: number,
+    options: { requireNavigated: boolean },
+  ): {
+    startPolling: () => void
+    awaitWithTimeout: (remainingMs: number, timeoutMessage: string) => Promise<void>
+    cleanup: () => void
+  } {
+    const { promise, resolve, reject } = Promise.withResolvers<void>()
+    // Pre-attach rejection handler while Page.navigate is in flight so a
+    // concurrent close() cannot raise an unhandledRejection before awaiting.
+    promise.catch(() => {})
+
+    let done = false
+    let pollTimer: NodeJS.Timeout | null = null
+    let networkIdleWaiter: { resolve: () => void; idleMs: number } | undefined
+
+    const stopPoll = () => {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+    }
+
+    const onDone = () => {
+      if (done) return
+      done = true
+      stopPoll()
+      resolve()
+    }
+
+    const onClose = () => {
+      if (done) return
+      done = true
+      stopPoll()
+      reject(new Error('Target closed'))
+    }
+    this.closeListeners.add(onClose)
+
+    const removeWaiter = () => {
+      if (waitUntil === 'domcontentloaded') {
+        const idx = this.domContentWaiters.indexOf(onDone)
+        if (idx !== -1) this.domContentWaiters.splice(idx, 1)
+      } else if (waitUntil === 'load') {
+        const idx = this.loadWaiters.indexOf(onDone)
+        if (idx !== -1) this.loadWaiters.splice(idx, 1)
+      } else if (networkIdleWaiter !== undefined) {
+        const idx = this.networkIdleWaiters.indexOf(networkIdleWaiter)
+        if (idx !== -1) this.networkIdleWaiters.splice(idx, 1)
+      }
+    }
+
+    if (waitUntil === 'domcontentloaded') {
+      if (this.domContentLoaded) onDone()
+      else this.domContentWaiters.push(onDone)
+    } else if (waitUntil === 'load') {
+      if (this.loadFired) onDone()
+      else this.loadWaiters.push(onDone)
+    } else {
+      networkIdleWaiter = { resolve: onDone, idleMs: Math.min(500, Math.max(100, Math.floor(timeout * 0.6))) }
+      this.networkIdleWaiters.push(networkIdleWaiter)
+      this.checkNetworkIdle()
+    }
+
+    return {
+      startPolling: () => {
+        if (done || waitUntil === 'networkidle') return
+        let inFlight = false
+        // Active readyState polling fallback in case the browser engine delays
+        // or misses emitting Page.domContentEventFired / Page.loadEventFired.
+        pollTimer = setInterval(async () => {
+          if (done || inFlight || this.isClosed) return
+          inFlight = true
+          try {
+            if (options.requireNavigated) {
+              const info = await this.evaluateWithTimeout(
+                '(() => ({ state: document.readyState, href: location.href }))()',
+                800,
+              ) as { state?: string; href?: string } | null
+              if (info && typeof info.state === 'string' && info.href && !info.href.startsWith('about:blank')) {
+                this.currentUrl = info.href
+                if (info.state === 'interactive' || info.state === 'complete') this.triggerDomContentLoaded()
+                if (info.state === 'complete') this.triggerLoadFired()
+              }
+            } else {
+              const rs = await this.evaluateWithTimeout('document.readyState', 800)
+              if (rs === 'interactive' || rs === 'complete') this.triggerDomContentLoaded()
+              if (rs === 'complete') this.triggerLoadFired()
+            }
+          } catch {
+            // Best effort
+          } finally {
+            inFlight = false
+          }
+        }, 250)
+      },
+      awaitWithTimeout: async (remainingMs: number, timeoutMessage: string) => {
+        if (done) {
+          await promise
+          return
+        }
+        let timeoutTimer: NodeJS.Timeout | undefined
+        try {
+          await Promise.race([
+            promise,
+            new Promise<never>((_, rejectTimeout) => {
+              timeoutTimer = setTimeout(() => { rejectTimeout(new Error(timeoutMessage)) }, remainingMs)
+            }),
+          ])
+        } finally {
+          if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
+        }
+      },
+      cleanup: () => {
+        stopPoll()
+        this.closeListeners.delete(onClose)
+        removeWaiter()
+      },
+    }
   }
 
   async goto(
@@ -488,59 +602,7 @@ export class NativeCdpPage implements CdpPage {
     }
     this.responseListeners.add(responseHandler)
 
-    let pollTimer: NodeJS.Timeout | null = null
-    let lifecycleDone = false
-    let resolveLifecycle!: () => void
-    let rejectLifecycle!: (error: Error) => void
-    const lifecycle = new Promise<void>((resolve, reject) => {
-      resolveLifecycle = resolve
-      rejectLifecycle = reject
-    })
-    // Pre-attach rejection handler while Page.navigate is in flight so a
-    // concurrent close() cannot raise an unhandledRejection before Promise.race.
-    lifecycle.catch(() => {})
-    const onDone = () => {
-      if (lifecycleDone) return
-      lifecycleDone = true
-      resolveLifecycle()
-    }
-    const onClose = () => {
-      if (lifecycleDone) return
-      lifecycleDone = true
-      if (pollTimer) {
-        clearInterval(pollTimer)
-        pollTimer = null
-      }
-      rejectLifecycle(new Error('Target closed'))
-    }
-    this.closeListeners.add(onClose)
-    let networkIdleWaiter: { resolve: () => void; idleMs: number } | undefined
-
-    const removeLifecycleWaiter = () => {
-      if (waitUntil === 'domcontentloaded') {
-        const index = this.domContentWaiters.indexOf(onDone)
-        if (index !== -1) this.domContentWaiters.splice(index, 1)
-      } else if (waitUntil === 'load') {
-        const index = this.loadWaiters.indexOf(onDone)
-        if (index !== -1) this.loadWaiters.splice(index, 1)
-      } else if (networkIdleWaiter !== undefined) {
-        const index = this.networkIdleWaiters.indexOf(networkIdleWaiter)
-        if (index !== -1) this.networkIdleWaiters.splice(index, 1)
-      }
-    }
-
-    if (waitUntil === 'domcontentloaded') {
-      if (this.domContentLoaded) onDone()
-      else this.domContentWaiters.push(onDone)
-    } else if (waitUntil === 'load') {
-      if (this.loadFired) onDone()
-      else this.loadWaiters.push(onDone)
-    } else {
-      networkIdleWaiter = { resolve: onDone, idleMs: Math.min(500, Math.max(100, Math.floor(timeout * 0.6))) }
-      this.networkIdleWaiters.push(networkIdleWaiter)
-      this.checkNetworkIdle()
-    }
-
+    const wait = this.prepareLifecycleWait(waitUntil, timeout, { requireNavigated: true })
     try {
       const navRes = await this.send('Page.navigate', { url }, Math.max(timeout, 5_000)) as { frameId?: string; errorText?: string }
       if (navRes?.errorText) {
@@ -549,52 +611,11 @@ export class NativeCdpPage implements CdpPage {
       if (navRes?.frameId && !this.mainFrameId) this.mainFrameId = navRes.frameId
       if (this.isClosed) throw new Error('Target closed')
 
-      // Active readyState polling fallback in case browser engine (e.g. Moli)
-      // delays or misses emitting Page.domContentEventFired / Page.loadEventFired.
-      if (!lifecycleDone) {
-        let inFlight = false
-        pollTimer = setInterval(async () => {
-          if (lifecycleDone || inFlight || this.isClosed) return
-          inFlight = true
-          try {
-            const info = await this.evaluateWithTimeout(`
-              (() => ({ state: document.readyState, href: location.href }))()
-            `, 800) as { state?: string; href?: string } | null
-
-            if (info && typeof info.state === 'string') {
-              const hasNavigated = Boolean(info.href && !info.href.startsWith('about:blank'))
-              if (hasNavigated) {
-                if (typeof info.href === 'string') this.currentUrl = info.href
-                if (info.state === 'interactive' || info.state === 'complete') {
-                  this.triggerDomContentLoaded()
-                }
-                if (info.state === 'complete') {
-                  this.triggerLoadFired()
-                }
-              }
-            }
-          } catch {
-            // Best effort
-          } finally {
-            inFlight = false
-          }
-        }, 250)
-      }
-
-      const remaining = Math.max(0, expiresAt - Date.now())
-      let timeoutTimer: NodeJS.Timeout | undefined
-      try {
-        await Promise.race([
-          lifecycle,
-          new Promise<never>((_, reject) => {
-            timeoutTimer = setTimeout(() => {
-              reject(new Error(`Navigation timeout of ${timeout}ms exceeded: ${url}`))
-            }, remaining)
-          }),
-        ])
-      } finally {
-        if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
-      }
+      wait.startPolling()
+      await wait.awaitWithTimeout(
+        Math.max(0, expiresAt - Date.now()),
+        `Navigation timeout of ${timeout}ms exceeded: ${url}`,
+      )
 
       // Page.frameNavigated (or the readyState fallback above) owns the final
       // URL. Only fall back to the requested/response URL when no event updated it.
@@ -607,12 +628,7 @@ export class NativeCdpPage implements CdpPage {
       }
       return targetResponse
     } finally {
-      if (pollTimer) {
-        clearInterval(pollTimer)
-        pollTimer = null
-      }
-      this.closeListeners.delete(onClose)
-      removeLifecycleWaiter()
+      wait.cleanup()
       this.responseListeners.delete(responseHandler)
     }
   }
@@ -623,89 +639,13 @@ export class NativeCdpPage implements CdpPage {
     if (state === 'load' && this.loadFired) return
 
     const timeout = options?.timeout ?? 30000
-    let pollTimer: NodeJS.Timeout | null = null
-
-    await new Promise<void>((resolve, reject) => {
-      let networkIdleWaiter: { resolve: () => void; idleMs: number } | undefined
-      let settled = false
-
-      const cleanup = () => {
-        clearTimeout(timer)
-        if (pollTimer) {
-          clearInterval(pollTimer)
-          pollTimer = null
-        }
-        this.closeListeners.delete(onClose)
-      }
-
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        cleanup()
-        if (state === 'domcontentloaded') {
-          const idx = this.domContentWaiters.indexOf(onDone)
-          if (idx !== -1) this.domContentWaiters.splice(idx, 1)
-        } else if (state === 'load') {
-          const idx = this.loadWaiters.indexOf(onDone)
-          if (idx !== -1) this.loadWaiters.splice(idx, 1)
-        } else if (state === 'networkidle' && networkIdleWaiter !== undefined) {
-          const idx = this.networkIdleWaiters.indexOf(networkIdleWaiter)
-          if (idx !== -1) this.networkIdleWaiters.splice(idx, 1)
-        }
-        reject(new Error(`Timeout of ${timeout}ms exceeded waiting for "${state}"`))
-      }, timeout)
-
-      const onDone = () => {
-        if (settled) return
-        settled = true
-        cleanup()
-        resolve()
-      }
-
-      const onClose = () => {
-        if (settled) return
-        settled = true
-        cleanup()
-        reject(new Error('Target closed'))
-      }
-      this.closeListeners.add(onClose)
-
-      let inFlight = false
-      if (state === 'domcontentloaded') {
-        this.domContentWaiters.push(onDone)
-        pollTimer = setInterval(async () => {
-          if (settled || inFlight || this.isClosed) return
-          inFlight = true
-          try {
-            const rs = await this.evaluateWithTimeout('document.readyState', 800)
-            if (rs === 'interactive' || rs === 'complete') {
-              this.triggerDomContentLoaded()
-            }
-          } catch {} finally {
-            inFlight = false
-          }
-        }, 250)
-      } else if (state === 'load') {
-        this.loadWaiters.push(onDone)
-        pollTimer = setInterval(async () => {
-          if (settled || inFlight || this.isClosed) return
-          inFlight = true
-          try {
-            const rs = await this.evaluateWithTimeout('document.readyState', 800)
-            if (rs === 'complete') {
-              this.triggerLoadFired()
-            }
-          } catch {} finally {
-            inFlight = false
-          }
-        }, 250)
-      } else if (state === 'networkidle') {
-        const idleMs = Math.min(500, Math.max(100, Math.floor(timeout * 0.6)))
-        networkIdleWaiter = { resolve: onDone, idleMs }
-        this.networkIdleWaiters.push(networkIdleWaiter)
-        this.checkNetworkIdle()
-      }
-    })
+    const wait = this.prepareLifecycleWait(state, timeout, { requireNavigated: false })
+    try {
+      wait.startPolling()
+      await wait.awaitWithTimeout(timeout, `Timeout of ${timeout}ms exceeded waiting for "${state}"`)
+    } finally {
+      wait.cleanup()
+    }
   }
 
   private checkNetworkIdle(): void {

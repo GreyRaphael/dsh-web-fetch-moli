@@ -1,7 +1,7 @@
 /**
  * Native CDP and layout hooks for Moli:
  * 1. Content Security Policy (CSP) bypass over CDP for micro-frontend sandboxes (Page.setBypassCSP).
- * 2. On-demand layout materialization (Page.captureScreenshot) and W3C standard scrollIntoView.
+ * 2. W3C standard scrollIntoView sentinel triggering (Moli v1.1.11+ materializes layout on demand).
  *
  * Fully zero-user-script: no Monkey-Patching, no IntersectionObserver hijacking,
  * and no client-side proxy required.
@@ -60,25 +60,6 @@ export async function setupPageHooks(
     sendCdp(page, 'Security.setIgnoreCertificateErrors', { ignore: ignoreCertificateErrors }),
     sendCdp(page, 'Network.setBypassServiceWorker', { bypass: true }),
   ])
-}
-
-export const MICRO_CLIP_VIEWPORT = { x: 0, y: 0, width: 1, height: 1, scale: 1 } as const
-
-/**
- * Force Moli layout engine to materialize the layout tree and bounding boxes
- * via CDP Page.captureScreenshot.
- *
- * Retained as a compatibility helper for older Moli binaries and explicit
- * callers; Moli v1.1.11+ materializes layout on demand directly inside
- * `scrollIntoView`, so the fetch hot path no longer invokes this upfront.
- */
-export async function forceLayoutMaterialization(page: CdpPage): Promise<void> {
-  const clipOpts = { clip: MICRO_CLIP_VIEWPORT }
-  if (typeof page.captureScreenshot === 'function') {
-    await page.captureScreenshot(clipOpts).catch(() => {})
-  } else {
-    await sendCdp(page, 'Page.captureScreenshot', clipOpts)
-  }
 }
 
 export interface NativeScrollResult {
