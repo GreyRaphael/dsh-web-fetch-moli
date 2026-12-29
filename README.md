@@ -58,7 +58,7 @@ materializes layout via Micro-Clip screenshots so `IntersectionObserver` sentine
 
 ## Requirements
 
-- DeepSeek Harness (`dsh web`) ≥ `0.3.0-rc.1` (`<0.4.0-0`), Node.js `^24.22.3` or `≥ 26.13.1` (matching DSH 0.3.0's runtime requirement).
+- DeepSeek Harness (`dsh web`) ≥ `0.4.0-rc.1` (`<0.5.0-0`), Node.js `^24.22.3` or `≥ 26.13.1` (matching DSH 0.4.0's runtime requirement).
 - **Zero manual setup**: the plugin features **automatic download on first use**. If no `moli` binary is detected, it downloads and unpacks the latest release binary matching your OS and architecture (Linux, macOS, Windows x86_64 / arm64) into `~/.cache/moli`.
 - Existing installations are detected in this order: the `moliPath` setting → the `MOLI_PATH` environment variable → `~/.cache/moli/moli` → `moli` on `$PATH`. There is **no scan of `~/.local/bin`**; if you install Moli there, either put it on `$PATH` or set `moliPath`.
 

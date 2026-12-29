@@ -109,7 +109,7 @@ jobs:
           	}
 
           	// 3. Every module-table request the bundle makes must be served by the
-          	//    shell baseline (PLATFORM_MODULES in dsh >=0.3.0-rc.1, matching both
+          	//    shell baseline (PLATFORM_MODULES in dsh >=0.4.0-rc.1, matching both
           	//    package-root and `/client` spellings via stripClientSuffix) or
           	//    declared in dsh.client.external, and every dsh.client.external entry
           	//    must be a non-baseline module the bundle actually requires.
