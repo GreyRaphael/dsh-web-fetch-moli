@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-29
+
+### Breaking Changes
+
+- **移除 Moli `< 1.1.11` 历史兼容钩子**：移除公共导出 `forceLayoutMaterialization`、`MICRO_CLIP_VIEWPORT` 与 `CdpPage.captureScreenshot`（Moli v1.1.11+ 已在 `scrollIntoView` 中按需物化排版）。
+- **移除 `moli-resolve.ts` 中的 `curl` 双路径**：版本检查、Release 摘要拉取与二进制下载统一使用原生 `fetch`（DSH v0.4.0 启动时由 `@deepseek-ai/dsh-http-proxy` 自动接管全局代理；脱离 DSH 独立运行可设置 `NODE_USE_ENV_PROXY=1`）。
+
+### Added
+
+- **插件详情页中英文 README 自动匹配**：`locale/en.json` 与 `locale/zh.json` 新增 `meta.detail`（分别指向 `README.md` / `README.zh-CN.md`），适配 DSH v0.4.0 插件管理器的多语言详情文档协议。
+- **接入 `settings.configure({ auto: false }, ctx.fiber)`**：在可选 `settings` 注入中显式声明已提供自定义配置卡片，避免未来宿主自动表单生成器重复渲染。
+- **热更新生命周期联动（`loader/volatile-update`）**：
+  - 在线切换 `backend`（`local` ↔ `cdp`）、修改 `moliPath` 或 `cdpEndpoint` 时即时回收旧守护进程与旧 CDP 连接池（新增 `CdpConnectionPool.reset()` 与 `MoliProcessManager.currentBinaryPath` 追踪），修改 `maxConcurrency` 立即调整信号量；无关字段改动不触发重启。
+  - `MoliProcessManager.ensure()` 检测到 `moliPath` 变化时自动重启守护进程而非继续复用旧二进制。
+- **共享配置常量与 `cdpEndpoint` 校验**：抽离零依赖 `src/constants.ts` 由 Host（`src/config.ts`）与 Client（`src/client/controller.ts` / `fields.ts`）共用，新增 `CDP_ENDPOINT_PATTERN` schema 校验与前端 `settingsCdpEndpointField` 即时校验。
+
+### Changed
+
+- **抓取期限改用 `@deepseek-ai/dsh-timeout` + ES2024 `using`**：移除 `src/provider.ts` 中 93 行手写 `Deadline` 类，统一采用宿主 `deadline()` / `timeoutOf()`，与外层 `TOOL_TIMEOUT` 语义严格隔离；`tsconfig.json` 与 Host 构建目标升级至 `ES2024`。
+- **去重原生 CDP 客户端生命周期等待**：`src/cdp-client.ts` 将 `goto()` 与 `waitForLoadState()` 重复的等待/轮询/关闭清理合并为 `prepareLifecycleWait()`，并使用原生 `AbortSignal.timeout()` 与 `Promise.withResolvers()`。
+- **完善二进制下载全链路取消信号**：`fetchLatestMoliReleaseAssetDigests`、`getLocalMoliVersion`、`pipeline` 及解压子进程全面透传 `AbortSignal`。
+- **设置卡片 UI 与样式对齐 DSH v0.4.0**：移除 `src/client/card.tsx` 中不可达的 `view === 'summary'` 分支与 `description` 冗余文案，手写 `.badge` 替换为共享 `<Tag tone="neutral">` 原语，分隔线统一为 `0.5px` 并将 hover 样式包裹在 `@media (hover: hover)` 中；移除 `package.json` 中无消费方的 `disclosure` 字段（以 `SECURITY.md` 为单一事实源）。
+
+### Fixed
+
+- **按激活抓取后端隔离 `web_fetch` 工具超时预算**：通过可选 `settings` 监听 `web.fetchProvider` 变更，仅当 `moli` 为激活抓取后端时抬高 `web_fetch` 的 `timeoutMs`；切换回 `http` 等其他后端时立即还原原始基线。
+
+### Verification
+
+- `pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm build` 通过；`vitest` 15 个测试文件、275 项测试全部通过。
+- 完成 CI 同款 tarball 打包校验及基于 `deepseek-harness` `dsh-v0.4.0-rc.1` 的 `readPluginMeta`、`readPackageDocument` 与兼容性实测。
+
 ## [0.11.0] - 2026-12-28
 
 ### Breaking Changes
