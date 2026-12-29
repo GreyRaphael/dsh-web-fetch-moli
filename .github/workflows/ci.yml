@@ -76,6 +76,9 @@ jobs:
           		"package/lib/types/index.d.ts",
           		"package/lib/types/client/index.d.ts",
           		"package/cordis.patch.yml",   // the bundle layer; without it fetchProvider never flips to moli
+          		"package/icon.svg",           // plugin-manager icon (package.json `icon`)
+          		"package/locale/en.json",     // plugin-manager title/description (English fallback)
+          		"package/locale/zh.json",
           		"package/package.json",
           		"package/README.md",
           		"package/LICENSE",

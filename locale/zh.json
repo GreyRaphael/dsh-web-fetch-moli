@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Moli 网页抓取",
+    "description": "通过轻量级 Moli 无头浏览器渲染动态页面、SPA 与微前端，并降噪输出为整洁的 Markdown。"
+  }
+}

@@ -21,6 +21,7 @@ export type MoliCardLocaleKey =
   | 'challengeRetries' | 'challengeRetriesHint' | 'challengeRetriesPlaceholder'
   | 'overridden' | 'reset' | 'readOnly' | 'unavailable'
   | 'save' | 'saving' | 'saveFailed' | 'invalidText'
+  | 'helpLabel' | 'cdpEndpointHelp' | 'timeoutMsHelp' | 'maxConcurrencyHelp'
 
 /** This plugin's dictionary namespace, merged into the locale key map. */
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -73,6 +74,10 @@ export const en: Record<MoliCardLocaleKey, string> = {
   saving: 'Saving…',
   saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
   invalidText: 'This value is not accepted here.',
+  helpLabel: 'Show details',
+  cdpEndpointHelp: 'Accepted forms: host:port (e.g. 127.0.0.1:9222), http(s)://host:port (the browser WebSocket URL is discovered from /json/version), or a ws(s):// DevTools URL used as-is. Blank falls back to 127.0.0.1:9222.',
+  timeoutMsHelp: 'The deadline covers queueing, rendering, scrolling and denoising. The web_fetch tool budget is raised automatically to this value plus a 5s margin, so the specific WEB_FETCH_TIMEOUT error wins over a generic tool timeout.',
+  maxConcurrencyHelp: 'Each concurrent fetch holds one tab. A heavy page can push one Moli daemon to roughly 100 MB, so size this against available memory. Blank = 20 (local) / 50 (remote CDP).',
 }
 
 /** Simplified Chinese copy. */
@@ -119,4 +124,8 @@ export const zh: Record<MoliCardLocaleKey, string> = {
   saving: '保存中…',
   saveFailed: '本部署没有接受这些值，已保留供你修改。',
   invalidText: '该值不被此设置项接受。',
+  helpLabel: '查看详情',
+  cdpEndpointHelp: '支持的格式：host:port（如 127.0.0.1:9222）、http(s)://host:port（自动通过 /json/version 发现浏览器 WebSocket 地址），或直接使用 ws(s):// DevTools 地址。留空则回退为 127.0.0.1:9222。',
+  timeoutMsHelp: '该期限涵盖排队、渲染、滚动与降噪全过程。web_fetch 工具预算会自动提升为该值加 5 秒余量，因此会优先报出具体的 WEB_FETCH_TIMEOUT，而非笼统的工具超时。',
+  maxConcurrencyHelp: '每个并发抓取占用一个标签页。单个重型页面可能把一个 Moli 守护进程推到约 100 MB，请结合可用内存设置。留空 = 本地 20 / 远端 CDP 50。',
 }

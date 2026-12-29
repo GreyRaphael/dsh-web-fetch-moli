@@ -6,15 +6,16 @@
  * The form frame and the value controls come from
  * `@deepseek-ai/dsh-client-ui-primitives` — a module the browser shell seeds
  * into the frozen module table — so this bundle carries neither a copy of the
- * form model nor its own styling of the same widgets. Only the two shapes the
- * shared set does not cover stay local: the backend radio group (whose two
- * options gate other fields) and the override badge beside a checkbox.
+ * form model nor its own styling of the same widgets. Only the shapes the
+ * shared set does not cover stay local: the frame around the backend selector
+ * (a shared `SegmentedControl` whose two options gate other fields) and the
+ * override badge beside a checkbox.
  *
  * @module dsh-web-fetch-moli/client/card
  */
 
 import {
-  Checkbox, SettingsForm, SettingsValueField,
+  Checkbox, SegmentedControl, SettingsForm, SettingsValueField,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 // Type-only: pulls the official 'plugins.bundle.config' SlotMap augmentation from dsh >= 0.3.0-rc.1.
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
@@ -32,9 +33,15 @@ const NUMERIC: ReadonlySet<string> = new Set(['timeoutMs', 'maxConcurrency', 'ch
 
 /** Backends in display order, paired with their copy keys. */
 const BACKENDS = [
-  { value: 'local', label: 'backendLocal' },
-  { value: 'cdp', label: 'backendCdp' },
+  { value: 'local', label: 'backendLocal', hint: 'backendLocalHint' },
+  { value: 'cdp', label: 'backendCdp', hint: 'backendCdpHint' },
 ] as const
+
+/** Base id of the backend selector: each tab is `<id>-<value>`, controlling `<id>-<value>-panel`. */
+const BACKEND_ID = 'plugin-config-moli-backend'
+
+/** Fields whose rules are long enough to live behind the label's information button. */
+type HelpKey = 'cdpEndpointHelp' | 'timeoutMsHelp' | 'maxConcurrencyHelp'
 
 export function MoliCard(props: MoliCardProps) {
   const { t } = props
@@ -45,10 +52,11 @@ export function MoliCard(props: MoliCardProps) {
   const state = props.useMoliCard(snapshot => snapshot)
   const disabled = !state.writable || state.saving
   const backend = state.backend.text === 'cdp' ? 'cdp' : 'local'
+  const activeBackend = BACKENDS.find(option => option.value === backend) ?? BACKENDS[0]
 
   const valueField = (
     field: 'moliPath' | 'cdpEndpoint' | 'timeoutMs' | 'maxConcurrency' | 'challengeWaitMs' | 'challengeRetries',
-    options?: { id?: string; disabled?: boolean; placeholder?: string },
+    options?: { id?: string; disabled?: boolean; placeholder?: string; help?: HelpKey },
   ) => (
     <SettingsValueField
       id={options?.id ?? `plugin-config-moli-${field}`}
@@ -58,6 +66,7 @@ export function MoliCard(props: MoliCardProps) {
       overriddenLabel={t('overridden')}
       resetLabel={t('reset')}
       invalidLabel={t('invalidText')}
+      {...options?.help === undefined ? {} : { help: { label: t('helpLabel'), content: <p>{t(options.help)}</p> } }}
       {...NUMERIC.has(field) ? { numeric: true } : {}}
       disabled={options?.disabled ?? disabled}
       {...state[field]}
@@ -110,6 +119,7 @@ export function MoliCard(props: MoliCardProps) {
 
   return (
     <SettingsForm
+      flushStart
       labels={{
         unavailable: t('unavailable'),
         readOnly: t('readOnly'),
@@ -121,45 +131,58 @@ export function MoliCard(props: MoliCardProps) {
       onSave={props.save}
       onDiscard={props.discard}
     >
-      <fieldset className={css.backend}>
-        <legend className={css.backendLegend}>{t('backendLabel')}</legend>
-        {BACKENDS.map(option => (
-          <label key={option.value} className={css.backendOption}>
-            <input
-              type="radio"
-              name="plugin-config-moli-backend"
-              value={option.value}
-              checked={backend === option.value}
-              disabled={disabled}
-              onChange={() => { props.edit('backend', option.value) }}
-            />
-            <span className={css.backendLabel}>{t(option.label)}</span>
-            <span className={css.hint}>{t(`${option.label}Hint`)}</span>
-          </label>
-        ))}
-        {state.backend.overridden
-          ? (
-            <button
-              type="button"
-              className={css.reset}
-              disabled={disabled}
-              onClick={() => { props.resetField('backend') }}
-            >
-              {t('reset')}
-            </button>
-          )
-          : null}
-      </fieldset>
+      <div className={css.backend}>
+        <div className={css.backendHead}>
+          <span className={css.backendLegend}>{t('backendLabel')}</span>
+          {state.backend.overridden
+            ? (
+              <span className={css.badges}>
+                <span className={css.badge}>{t('overridden')}</span>
+                <button
+                  type="button"
+                  className={css.reset}
+                  disabled={disabled}
+                  onClick={() => { props.resetField('backend') }}
+                >
+                  {t('reset')}
+                </button>
+              </span>
+            )
+            : null}
+        </div>
+        <SegmentedControl
+          id={BACKEND_ID}
+          className={css.backendControl}
+          label={t('backendLabel')}
+          value={backend}
+          disabled={disabled}
+          options={BACKENDS.map(option => ({
+            value: option.value,
+            label: t(option.label),
+            title: t(option.hint),
+          }))}
+          onChange={(next) => { props.edit('backend', next) }}
+        />
+        <p className={css.backendHint}>{t(activeBackend.hint)}</p>
+      </div>
 
-      {valueField('moliPath', { disabled: disabled || backend !== 'local' })}
-      {valueField('cdpEndpoint', { disabled: disabled || backend !== 'cdp', placeholder: '127.0.0.1:9222' })}
-      {toggle('shareBrowserContext', { disabled: disabled || backend !== 'cdp' })}
+      {/* Only the active backend's fields render: the tablist above controls this panel. */}
+      <div role="tabpanel" id={`${BACKEND_ID}-${backend}-panel`} aria-labelledby={`${BACKEND_ID}-${backend}`}>
+        {backend === 'local'
+          ? valueField('moliPath')
+          : (
+            <>
+              {valueField('cdpEndpoint', { placeholder: '127.0.0.1:9222', help: 'cdpEndpointHelp' })}
+              {toggle('shareBrowserContext')}
+            </>
+          )}
+      </div>
       {toggle('bypassCsp')}
       {toggle('ignoreCertificateErrors', { defaultChecked: false })}
       {toggle('autoScrollSentinel')}
       {toggle('denoise')}
-      {valueField('timeoutMs')}
-      {valueField('maxConcurrency')}
+      {valueField('timeoutMs', { help: 'timeoutMsHelp' })}
+      {valueField('maxConcurrency', { help: 'maxConcurrencyHelp' })}
       {valueField('challengeWaitMs')}
       {valueField('challengeRetries')}
     </SettingsForm>

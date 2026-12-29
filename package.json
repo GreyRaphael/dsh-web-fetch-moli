@@ -4,6 +4,7 @@
   "description": "Moli (ultra-lightweight Rust headless browser) web-fetch provider for DeepSeek Harness: renders complex SPAs, micro-frontends, and static pages in a single lightweight process.",
   "type": "module",
   "license": "MIT",
+  "icon": "icon.svg",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
   "exports": {
@@ -12,6 +13,7 @@
       "default": "./lib/index.js"
     },
     "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
     "./client": {
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
@@ -24,6 +26,8 @@
   "files": [
     "lib",
     "src",
+    "locale",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",
@@ -42,6 +46,7 @@
     "bench:profile": "node benchmarks/profile_layout.mjs"
   },
   "dsh": {
+    "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
     },

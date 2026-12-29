@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Moli">
+  <rect width="64" height="64" rx="14" fill="#1f2a44"/>
+  <path d="M16 46V18l16 18 16-18v28" fill="none" stroke="#7dd3fc" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

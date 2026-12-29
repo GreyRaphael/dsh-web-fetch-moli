@@ -1,55 +1,35 @@
-/* The Moli card's own layout, limited to the two shapes the shared
-   `ui-primitives` widgets do not cover: the backend radio group and the
+/* The Moli card's own layout, limited to the shapes the shared
+   `ui-primitives` widgets do not cover: the backend selector frame and the
    override badge that sits beside a checkbox. Everything else — the form
-   frame, value fields, inputs, hints — comes from the shared module. */
+   frame, value fields, inputs, hints, the segmented control — comes from the
+   shared module. */
 
 .backend {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px 0;
-  margin: 0;
-  border: 0;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
+.backendHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .backendLegend {
-  padding: 0;
-  margin: 0 0 2px;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.5;
   color: var(--dsw-alias-label-primary);
 }
 
-.backendOption {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px 8px;
-  align-items: baseline;
-  cursor: pointer;
+.backendControl {
+  align-self: flex-start;
 }
 
-.backendOption input[type='radio'] {
-  margin: 0;
-  accent-color: var(--dsw-alias-label-primary);
-}
-
-.backendOption input[type='radio']:disabled,
-.backendOption:has(input:disabled) {
-  cursor: default;
-}
-
-.backendLabel {
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--dsw-alias-label-primary);
-}
-
-/* A hint under a radio or checkbox aligns to the text column (16px control
-   plus its 8px gap) rather than to the box. */
-.hint {
-  grid-column: 2;
+.backendHint {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
@@ -104,8 +84,14 @@
   cursor: default;
 }
 
-/* The checkbox toggle's hint indents to the label column; the radio hints
-   already sit there through the grid. */
+.hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* The checkbox toggle's hint indents to the label column (16px box + 8px gap). */
 .toggle .hint {
   margin-left: 24px;
 }
