@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-28
+
+### Breaking Changes
+
+- **仅面向 DeepSeek Harness `>= 0.4.0-rc.1 < 0.5.0-0`（不再兼容 `0.3.x`）**：
+  - `package.json`：`engines.dsh` 与 `peerDependencies`（`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-web`）收紧至 `>=0.4.0-rc.1 <0.5.0-0`；`@deepseek-ai/cordis` 提升至 `>=4.3.0 <5`（需要 `Fiber.signal` / `Fiber.task()`），`@deepseek-ai/schemastery` 提升至 `>=3.21.0 <4`；全部 `@deepseek-ai/dsh-*` 开发依赖升级至 `0.4.0-rc.1`，`cordis` 开发依赖升级至 `4.3.0`。DSH 0.4.0 的插件管理器会在安装与激活时校验 `engines.dsh`，旧范围的包将被拒绝。
+  - `cordis.patch.yml`、README、CI 打包校验注释同步到 `0.4.0-rc.1`；已逐项核对 0.4.0 升级指南（Cordis `EventOptions`、`:` 关联服务键、`std:timer`、工具注册表选择器移除等），本插件无需额外迁移。
+
+### Added
+
+- **插件管理页元数据**：新增 `icon.svg`、`locale/en.json`、`locale/zh.json` 与 `dsh.manifestVersion: 1`（`package.json` 导出 `./locale/*.json`），DSH 0.4.0 双栏插件列表与详情页可直接展示中英文名称、简介与图标；新增 `tests/package-meta.spec.ts` 固定这些约定。
+- **CDP 地址 / 超时 / 并发的信息气泡**：设置卡片中这三项的长说明收进标签旁的信息按钮（中英文）。
+
+### Changed
+
+- **生命周期改用 Cordis 4.3 `Fiber` 能力**：
+  - 卸载清理改为**异步 disposer**，由 Cordis 等待 `moli serve` 守护进程与 CDP 连接真正关闭后才完成卸载/热重载，避免孤儿进程。
+  - 启动时的 Moli 二进制预热改为 `ctx.fiber.task()`，并通过 `ctx.fiber.signal` 中止版本检查与二进制下载（`resolveMoliBinary` / `syncLatestMoliBinary` / `downloadLatestMoliBinary` / `fetchLatestMoliReleaseTag` 新增可选 `signal`）。
+  - `MoliFetchProvider` 新增可选第三参数 `lifecycleSignal`，与调用方 `signal` 合并：插件禁用或重载时在途抓取立即以 `WEB_ABORTED` 结束。
+- **客户端样式改走 `meta.stylesheets` 协议**：移除手写 `<style>` 注入，`window.__ModuleLoader__.load` 注册携带 `meta` 工厂，由渲染器按 `data-plugin` / `data-path` 安装并在模块卸载时回收；CI 打包校验新增对应断言。
+- **设置卡片对齐 v0.4.0 设计系统**：后端模式由原生单选框改为共享 `SegmentedControl`（关联 `tabpanel`，仅渲染当前后端相关字段），`SettingsForm` 启用 `flushStart` 以消除与新版详情页叠加的顶部留白。
+
+### Verification
+
+- `pnpm typecheck`、`pnpm build` 通过；`vitest` 15 个测试文件、269 项测试全部通过（新增生命周期、元数据与异步清理用例）。
+
 ## [0.10.2] - 2026-12-21
 
 ### Added
