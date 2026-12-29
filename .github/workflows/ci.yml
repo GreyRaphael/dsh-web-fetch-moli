@@ -108,6 +108,25 @@ jobs:
           		throw new Error("lib/client.js does not call window.__ModuleLoader__.load");
           	}
 
+          	// 2b. Stylesheets must ride the registration's `meta.stylesheets`
+          	//     (installed and removed by the renderer), never a hand-injected
+          	//     <style> tag that outlives the module.
+          	if (/createElement\(\s*["\x27]style["\x27]\s*\)/.test(clientSrc)) {
+          		throw new Error("lib/client.js injects <style> itself; use the meta.stylesheets protocol");
+          	}
+          	{
+          		let registration;
+          		new Function("window", clientSrc)({ __ModuleLoader__: { load: (r) => { registration = r; } } });
+          		const sheets = registration?.meta?.().stylesheets ?? {};
+          		const paths = Object.keys(sheets);
+          		if (paths.length === 0) throw new Error("lib/client.js registers no meta.stylesheets");
+          		for (const path of paths) {
+          			if (typeof sheets[path].text() !== "string" || sheets[path].text().length === 0) {
+          				throw new Error(`stylesheet ${path} produced no CSS`);
+          			}
+          		}
+          	}
+
           	// 3. Every module-table request the bundle makes must be served by the
           	//    shell baseline (PLATFORM_MODULES in dsh >=0.4.0-rc.1, matching both
           	//    package-root and `/client` spellings via stripClientSuffix) or

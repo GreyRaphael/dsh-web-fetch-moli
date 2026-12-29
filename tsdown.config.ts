@@ -10,7 +10,7 @@
  */
 import { readFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { basename, dirname, resolve as resolvePath } from 'node:path'
+import { dirname, relative, resolve as resolvePath, sep } from 'node:path'
 import { builtinModules } from 'node:module'
 import type { UserConfig } from 'tsdown'
 import { transform } from 'lightningcss'
@@ -47,20 +47,17 @@ type BuildPlugin = NonNullable<UserConfig['plugins']>
 const PLUGIN_ID = 'dsh-web-fetch-moli'
 const PLUGIN_VERSION = JSON.parse(readFileSync('package.json', 'utf-8')).version as string
 
-function injectTag(fileId: string, cssText: string): string {
-  const tagId = `${PLUGIN_ID}/${basename(fileId)}`
-  return [
-    `const css = ${JSON.stringify(cssText)};`,
-    `const tagId = ${JSON.stringify(tagId)};`,
-    `if (typeof document !== 'undefined' && document.querySelector('style[data-plugin-css=' + JSON.stringify(tagId) + ']') === null) {`,
-    `  const tag = document.createElement('style');`,
-    `  tag.dataset.plugin = ${JSON.stringify(PLUGIN_ID)};`,
-    `  tag.dataset.pluginCss = tagId;`,
-    `  tag.textContent = css;`,
-    `  document.head.appendChild(tag);`,
-    `}`,
-  ].join('\n')
-}
+/**
+ * Placeholder inside the registration footer. `renderChunk` swaps it for the
+ * module's `meta` factory, so stylesheets ride the dsh client-modules protocol
+ * (`window.__ModuleLoader__.load({ id, factory, meta })`) instead of a
+ * hand-written `<style>` injection: the renderer installs them as
+ * `<style data-plugin data-path>` and removes them when the module unloads.
+ */
+const STYLE_MARKER = '/*__dshWebFetchMoliStyles__*/'
+
+/** Compiled stylesheets by virtual module id: the metadata key (package-relative path) and its CSS text. */
+const compiledStyles = new Map<string, { path: string; css: string }>()
 
 function purityGate(): BuildPlugin {
   return {
@@ -88,13 +85,38 @@ function cssPlugin(): BuildPlugin {
       const fileId = id.slice(CSS_PREFIX.length, -CSS_SUFFIX.length)
       this.addWatchFile(fileId)
       const source = await readFile(fileId)
+      const path = relative(process.cwd(), fileId).split(sep).join('/')
       if (fileId.endsWith('.module.css')) {
         const result = transform({ filename: fileId, code: source, cssModules: { pattern: '[hash]_[local]' }, minify: true })
         const classes: Record<string, string> = {}
         for (const [local, value] of Object.entries(result.exports ?? {})) classes[local] = value.name
-        return `${injectTag(fileId, result.code.toString())}\nexport default ${JSON.stringify(classes)};`
+        compiledStyles.set(id, { path, css: result.code.toString() })
+        return `export default ${JSON.stringify(classes)};`
       }
-      return `${injectTag(fileId, source.toString('utf8'))}\nexport default "";`
+      compiledStyles.set(id, { path, css: source.toString('utf8') })
+      return 'export default "";'
+    },
+  }
+}
+
+/** Turn the footer placeholder into the module's `meta` factory listing the stylesheets this chunk bundled. */
+function styleMetaPlugin(): BuildPlugin {
+  return {
+    name: 'dsh-web-fetch-moli-style-meta',
+    renderChunk(code: string, chunk: { modules: Record<string, unknown> }) {
+      const marker = code.indexOf(STYLE_MARKER)
+      if (marker < 0 || code.indexOf(STYLE_MARKER, marker + STYLE_MARKER.length) !== -1) {
+        throw new Error('client bundle: missing or repeated style marker in the registration footer')
+      }
+      const entries: string[] = []
+      for (const moduleId of Object.keys(chunk.modules)) {
+        const style = compiledStyles.get(moduleId)
+        if (style !== undefined) {
+          entries.push(`${JSON.stringify(style.path)}: { text: () => ${JSON.stringify(style.css)} }`)
+        }
+      }
+      const meta = entries.length === 0 ? '' : `, meta: () => ({ stylesheets: { ${entries.join(', ')} } })`
+      return code.slice(0, marker) + meta + code.slice(marker + STYLE_MARKER.length)
     },
   }
 }
@@ -113,13 +135,13 @@ function clientBundle(fileName: string): UserConfig {
       neverBundle: CLIENT_EXTERNALS,
       alwaysBundle: (id: string) => CLIENT_EXTERNALS.includes(id) ? undefined : true,
     },
-    plugins: [purityGate(), cssPlugin()],
+    plugins: [purityGate(), cssPlugin(), styleMetaPlugin()],
     define: { 'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production') },
     outputOptions: {
       entryFileNames: fileName,
       codeSplitting: false,
       banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PLUGIN_ID)}, factory: (require) => {`,
-      footer: 'return module.exports; } });',
+      footer: `return module.exports; }${STYLE_MARKER} });`,
       intro: 'var module = { exports: {} }; var exports = module.exports;',
     },
   }
