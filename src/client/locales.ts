@@ -6,7 +6,6 @@
 
 /** Locale keys this card renders. */
 export type MoliCardLocaleKey =
-  | 'description'
   | 'backendLabel' | 'backendLocal' | 'backendLocalHint' | 'backendCdp' | 'backendCdpHint'
   | 'moliPath' | 'moliPathHint' | 'moliPathPlaceholder'
   | 'cdpEndpoint' | 'cdpEndpointHint' | 'cdpEndpointPlaceholder'
@@ -32,7 +31,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 
 /** English copy. */
 export const en: Record<MoliCardLocaleKey, string> = {
-  description: 'Ultra-lightweight web-fetch provider using Moli (Rust headless browser). Supports local managed daemon and remote CDP.',
   backendLabel: 'Backend mode',
   backendLocal: 'Local Moli daemon',
   backendLocalHint: 'Spawns a managed local moli serve process over CDP with micro-frontend and CSP bypass support.',
@@ -49,7 +47,7 @@ export const en: Record<MoliCardLocaleKey, string> = {
   ignoreCertificateErrors: 'Ignore TLS certificate errors',
   ignoreCertificateErrorsHint: 'Enables CDP Security.setIgnoreCertificateErrors (off by default). Enable only for intranet hosts with self-signed or MITM-proxied certificates.',
   autoScrollSentinel: 'Auto-trigger lazy-load sentinels',
-  autoScrollSentinelHint: 'Enables native CDP micro-clip layout materialization and scrollIntoView to dynamically load infinite card lists.',
+  autoScrollSentinelHint: 'Triggers native W3C scrollIntoView on load-more sentinels and trailing cards to expand infinite lists.',
   shareBrowserContext: 'Share browser context (profile logins)',
   shareBrowserContextHint: 'Preserves cookies and localStorage across fetches. Unchecked: fresh isolated context per fetch.',
   denoise: 'Enable denoise algorithm',
@@ -82,7 +80,6 @@ export const en: Record<MoliCardLocaleKey, string> = {
 
 /** Simplified Chinese copy. */
 export const zh: Record<MoliCardLocaleKey, string> = {
-  description: '基于 Moli（超轻量 Rust 无头浏览器）的网页抓取插件。支持受管本地服务及远程 CDP 集群。',
   backendLabel: '后端运行模式',
   backendLocal: '本地 Moli 服务',
   backendLocalHint: '在本地启动受管的 moli serve 服务并通过 CDP 通信，支持微前端沙箱与 CSP 绕过。',
@@ -99,7 +96,7 @@ export const zh: Record<MoliCardLocaleKey, string> = {
   ignoreCertificateErrors: '忽略 TLS 证书错误',
   ignoreCertificateErrorsHint: '开启 CDP Security.setIgnoreCertificateErrors（默认关闭）。仅在访问使用自签名或 MITM 代理证书的内网主机时开启。',
   autoScrollSentinel: '自动触发瀑布流懒加载',
-  autoScrollSentinelHint: '开启原生 CDP Micro-Clip 排版物化与 scrollIntoView 动态滚动，自动加载全部无限瀑布流卡片。',
+  autoScrollSentinelHint: '通过原生 W3C scrollIntoView 动态滚动哨兵与末尾卡片，自动加载无限瀑布流列表。',
   shareBrowserContext: '共享浏览器上下文（复用登录态）',
   shareBrowserContextHint: '复用 cookie 与 localStorage；取消勾选则每次抓取使用全新隔离上下文。',
   denoise: '启用降噪算法',

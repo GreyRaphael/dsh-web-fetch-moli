@@ -15,7 +15,7 @@
  */
 
 import {
-  Checkbox, SegmentedControl, SettingsForm, SettingsValueField,
+  Checkbox, SegmentedControl, SettingsForm, SettingsValueField, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 // Type-only: pulls the official 'plugins.bundle.config' SlotMap augmentation from dsh >= 0.3.0-rc.1.
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
@@ -45,9 +45,6 @@ type HelpKey = 'cdpEndpointHelp' | 'timeoutMsHelp' | 'maxConcurrencyHelp'
 
 export function MoliCard(props: MoliCardProps) {
   const { t } = props
-  if (props.view === 'summary') {
-    return t('description')
-  }
 
   const state = props.useMoliCard(snapshot => snapshot)
   const disabled = !state.writable || state.saving
@@ -99,7 +96,7 @@ export function MoliCard(props: MoliCardProps) {
           {current.overridden
             ? (
               <span className={css.badges}>
-                <span className={css.badge}>{t('overridden')}</span>
+                <Tag tone="neutral">{t('overridden')}</Tag>
                 <button
                   type="button"
                   className={css.reset}
@@ -137,7 +134,7 @@ export function MoliCard(props: MoliCardProps) {
           {state.backend.overridden
             ? (
               <span className={css.badges}>
-                <span className={css.badge}>{t('overridden')}</span>
+                <Tag tone="neutral">{t('overridden')}</Tag>
                 <button
                   type="button"
                   className={css.reset}
