@@ -221,10 +221,15 @@ export function getPluginPackageVersion(): string {
  * @param binaryPath - absolute path to executable.
  * @returns semver string (e.g. '1.1.5'), or null if unexecutable/unparseable.
  */
-export async function getLocalMoliVersion(binaryPath: string): Promise<string | null> {
+export async function getLocalMoliVersion(binaryPath: string, signal?: AbortSignal): Promise<string | null> {
+  if (isAborted(signal)) return null
   try {
     if (!isExecutableFile(binaryPath)) return null
-    const output = await runCommand(binaryPath, ['--version'], { timeout: 3_000 })
+    const output = await runCommand(
+      binaryPath,
+      ['--version'],
+      { timeout: 3_000, ...signal === undefined ? {} : { signal } },
+    )
     const match = output.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/)
     return match?.[1] ?? null
   } catch {
@@ -233,38 +238,20 @@ export async function getLocalMoliVersion(binaryPath: string): Promise<string | 
 }
 
 /**
- * Query the latest official Moli release tag from GitHub Releases.
- *
- * Tries curl first (respecting proxy environment variables like http_proxy/https_proxy),
- * with a fallback to native fetch with a strict 6s timeout. Both paths are
- * async — the event loop stays responsive while the network answers.
+ * Query the latest official Moli release tag from GitHub Releases via native
+ * `fetch` (under DSH >= 0.4.0, `@deepseek-ai/dsh-http-proxy` installs the
+ * global proxy dispatcher at boot; standalone callers can set
+ * `NODE_USE_ENV_PROXY=1`).
  *
  * @returns latest semver string (e.g. '1.1.6'), or null if network is offline.
  */
 export async function fetchLatestMoliReleaseTag(signal?: AbortSignal): Promise<string | null> {
   if (isAborted(signal)) return null
-  // 1. Try curl (fast, respects system & shell proxy envs)
-  try {
-    const stdout = await runCommand(
-      'curl',
-      ['-sI', '--connect-timeout', '5', '--max-time', '8', MOLI_LATEST_RELEASE_URL],
-      { timeout: 9_000, ...signal === undefined ? {} : { signal } },
-    )
-    const match = stdout.match(/location:.*tag\/v?([0-9A-Za-z.-]+)/i)
-    if (match?.[1]) {
-      return match[1].trim().replace(/^v/, '')
-    }
-  } catch {
-    // curl failed or unavailable, fallback to fetch
-  }
-
-  // 2. Fallback to native fetch
-  if (isAborted(signal)) return null
   try {
     const resp = await fetch(MOLI_LATEST_RELEASE_URL, {
       method: 'HEAD',
       redirect: 'manual',
-      signal: withAbort(AbortSignal.timeout(6000), signal),
+      signal: withAbort(AbortSignal.timeout(6_000), signal),
     })
     const location = resp.headers.get('location') ?? ''
     const match = location.match(/tag\/v?([0-9A-Za-z.-]+)/i)
@@ -272,7 +259,7 @@ export async function fetchLatestMoliReleaseTag(signal?: AbortSignal): Promise<s
       return match[1].trim().replace(/^v/, '')
     }
   } catch {
-    // network unavailable
+    // network unavailable or aborted
   }
 
   return null
@@ -286,20 +273,23 @@ export async function fetchLatestMoliReleaseTag(signal?: AbortSignal): Promise<s
  * substitutes it; production always reaches the API.
  * @returns release asset metadata, or undefined when unreachable.
  */
-let releaseDigestSource: () => Promise<MoliReleaseAssetDigest[] | undefined> = fetchLatestMoliReleaseAssetDigests
+let releaseDigestSource: (signal?: AbortSignal) => Promise<MoliReleaseAssetDigest[] | undefined> = fetchLatestMoliReleaseAssetDigests
 
 /**
  * Override how the download path obtains release digests.
  * @param source - replacement reader, or undefined to restore the API reader.
  */
-export function setReleaseDigestSourceForTests(source: (() => Promise<MoliReleaseAssetDigest[] | undefined>) | undefined): void {
+export function setReleaseDigestSourceForTests(
+  source: ((signal?: AbortSignal) => Promise<MoliReleaseAssetDigest[] | undefined>) | undefined,
+): void {
   releaseDigestSource = source ?? fetchLatestMoliReleaseAssetDigests
 }
 
 /** Read digests through the active seam. */
-async function resolveReleaseDigests(): Promise<MoliReleaseAssetDigest[] | undefined> {
+async function resolveReleaseDigests(signal?: AbortSignal): Promise<MoliReleaseAssetDigest[] | undefined> {
+  if (isAborted(signal)) return undefined
   try {
-    return await releaseDigestSource()
+    return await releaseDigestSource(signal)
   } catch {
     // An unreachable/throwing reader must not fail the install; the verifier
     // reports the unverified state itself.
@@ -337,40 +327,26 @@ export interface MoliReleaseAssetDigest {
 /**
  * Read the latest release's asset digests from the GitHub REST API.
  *
- * Every failure mode (no curl, no network, rate limit, unexpected JSON shape)
+ * Every failure mode (no network, abort, rate limit, unexpected JSON shape)
  * returns `undefined` so the caller can warn and proceed: an install that cannot
  * reach the API must still work, it just cannot claim to be verified.
  *
  * @returns asset name → digest entries, or undefined when the metadata is unreachable.
  */
-export async function fetchLatestMoliReleaseAssetDigests(): Promise<MoliReleaseAssetDigest[] | undefined> {
-  let body: string | null = null
-  try {
-    body = await runCommand(
-      'curl',
-      ['-sfL', '--connect-timeout', '5', '--max-time', '15', '-H', 'Accept: application/vnd.github+json', MOLI_LATEST_RELEASE_API_URL],
-      { timeout: 20_000 },
-    )
-  } catch {
-    try {
-      const resp = await fetch(MOLI_LATEST_RELEASE_API_URL, {
-        headers: { accept: 'application/vnd.github+json' },
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (resp.ok) body = await resp.text()
-    } catch {
-      // Unreachable metadata — the caller warns and installs unverified
-    }
-  }
-  if (body === null) return undefined
-
+export async function fetchLatestMoliReleaseAssetDigests(signal?: AbortSignal): Promise<MoliReleaseAssetDigest[] | undefined> {
+  if (isAborted(signal)) return undefined
   let parsed: unknown
   try {
-    parsed = JSON.parse(body)
+    const resp = await fetch(MOLI_LATEST_RELEASE_API_URL, {
+      headers: { accept: 'application/vnd.github+json' },
+      signal: withAbort(AbortSignal.timeout(15_000), signal),
+    })
+    if (!resp.ok) return undefined
+    parsed = await resp.json()
   } catch {
     return undefined
   }
-  const assets = (parsed as { assets?: unknown }).assets
+  const assets = (parsed as { assets?: unknown } | null)?.assets
   if (!Array.isArray(assets)) return undefined
 
   const entries: MoliReleaseAssetDigest[] = []
@@ -482,7 +458,7 @@ export async function syncLatestMoliBinary(
     try {
       const [latestReleaseVer, localVer] = await Promise.all([
         fetchLatestMoliReleaseTag(options?.signal),
-        getLocalMoliVersion(targetBinaryPath),
+        getLocalMoliVersion(targetBinaryPath, options?.signal),
       ])
 
       if (isAborted(options?.signal)) return
@@ -654,60 +630,50 @@ export async function downloadLatestMoliBinary(
     mkdirSync(tempExtractDir, { recursive: true })
 
     try {
-      let downloadedViaCurl = false
-      try {
-        await runCommand(
-          'curl',
-          ['-fL', '--connect-timeout', '15', '--max-time', '180', '-o', tempArchive, downloadUrl],
-          { timeout: 190_000, ...signal === undefined ? {} : { signal } },
-        )
-        if (existsSync(tempArchive) && statSync(tempArchive).size > 1000) {
-          downloadedViaCurl = true
-        }
-      } catch {
-        // An aborted lifecycle must not silently retry through fetch.
-        signal?.throwIfAborted()
-        // Fallback to fetch
+      signal?.throwIfAborted()
+      const response = await fetch(downloadUrl, {
+        redirect: 'follow',
+        // Hard ceiling on the streaming download so a wedged transfer cannot
+        // pin the install forever; a slow link still gets the full window.
+        signal: withAbort(AbortSignal.timeout(190_000), signal),
+      })
+      if (!response.ok) {
+        throw new Error(`HTTP ${String(response.status)}: ${response.statusText}`)
       }
-
-      if (!downloadedViaCurl) {
-        const response = await fetch(downloadUrl, {
-          redirect: 'follow',
-          // Hard ceiling on the streaming download so a wedged transfer cannot
-          // pin the install forever; a slow link still gets the full window.
-          signal: withAbort(AbortSignal.timeout(190_000), signal),
-        })
-        if (!response.ok) {
-          throw new Error(`HTTP ${String(response.status)}: ${response.statusText}`)
-        }
-        if (!response.body) {
-          throw new Error('response body is null')
-        }
-        await pipeline(Readable.fromWeb(response.body as any), createWriteStream(tempArchive))
+      if (!response.body) {
+        throw new Error('response body is null')
       }
+      await pipeline(
+        Readable.fromWeb(response.body as any),
+        createWriteStream(tempArchive),
+        signal === undefined ? {} : { signal },
+      )
 
       signal?.throwIfAborted()
-      await verifyArchiveDigest(tempArchive, filename, await resolveReleaseDigests())
+      await verifyArchiveDigest(tempArchive, filename, await resolveReleaseDigests(signal))
       signal?.throwIfAborted()
 
+      const signalOpt = signal === undefined ? {} : { signal }
       if (isZip) {
         try {
-          await runCommand('tar', ['-xf', tempArchive, '-C', tempExtractDir], { timeout: 60_000 })
+          await runCommand('tar', ['-xf', tempArchive, '-C', tempExtractDir], { timeout: 60_000, ...signalOpt })
         } catch {
+          signal?.throwIfAborted()
           await runCommand(
             'powershell',
             ['-NoProfile', '-Command', `Expand-Archive -Path "${tempArchive}" -DestinationPath "${tempExtractDir}" -Force`],
-            { timeout: 120_000 },
+            { timeout: 120_000, ...signalOpt },
           )
         }
       } else {
         try {
-          await runCommand('tar', ['--no-same-owner', '-m', '-xzf', tempArchive, '-C', tempExtractDir], { timeout: 60_000 })
+          await runCommand('tar', ['--no-same-owner', '-m', '-xzf', tempArchive, '-C', tempExtractDir], { timeout: 60_000, ...signalOpt })
         } catch (tarErr) {
+          signal?.throwIfAborted()
           // Check if binary was extracted despite non-fatal tar warnings (e.g. utime)
           if (!findBinaryRecursively(tempExtractDir, binName)) {
             try {
-              await runCommand('tar', ['-xzf', tempArchive, '-C', tempExtractDir], { timeout: 60_000 })
+              await runCommand('tar', ['-xzf', tempArchive, '-C', tempExtractDir], { timeout: 60_000, ...signalOpt })
             } catch {
               if (!findBinaryRecursively(tempExtractDir, binName)) {
                 throw tarErr
