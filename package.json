@@ -82,26 +82,8 @@
   "publishConfig": {
     "access": "public"
   },
-  "disclosure": {
-    "cloud": false,
-    "network": [
-      "network:fetch (renders the user-requested URLs in a local Moli daemon or over a remote CDP connection, including the page's own subresources)",
-      "network:release-check (github.com/GreyRaphael/moli/releases/latest and api.github.com, on cold start + every 24h + on plugin version change)",
-      "network:download (GitHub Releases asset download for the Moli binary, when no local binary is found or a newer release exists)",
-      "network:connect (user-configured or managed CDP endpoint)"
-    ],
-    "offlineMode": false,
-    "apiKeys": [],
-    "permissions": [
-      "fs:read (user-configured moli executable path; ~/.cache/moli)",
-      "fs:write (~/.cache/moli: downloaded archive, extracted binary, and the .plugin-version check stamp)",
-      "fs:exec (chmod 0755 on the extracted Moli binary)",
-      "process:exec (spawns 'moli serve' as a managed daemon; runs 'tar' / 'powershell Expand-Archive' to unpack the archive)"
-    ],
-    "jurisdiction": [],
-    "retention": "none"
-  },
   "dependencies": {
+    "@deepseek-ai/dsh-timeout": ">=0.4.0-rc.1 <0.5.0-0",
     "@deepseek-ai/schemastery": ">=3.21.0 <4",
     "@mdream/js": "^1.7.2",
     "@mozilla/readability": "^0.6.0",
@@ -112,11 +94,15 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.3.0 <5",
+    "@deepseek-ai/dsh-settings": ">=0.4.0-rc.1 <0.5.0-0",
     "@deepseek-ai/dsh-tools": ">=0.4.0-rc.1 <0.5.0-0",
     "@deepseek-ai/dsh-web": ">=0.4.0-rc.1 <0.5.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-settings": {
       "optional": true
     },
     "@deepseek-ai/dsh-tools": {
@@ -128,6 +114,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.3.0",
     "@deepseek-ai/dsh-client-locale": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-store": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-ui-plugin-manager": "0.4.0-rc.1",
@@ -135,6 +122,7 @@
     "@deepseek-ai/dsh-client-ui-renderer": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-ui-settings": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-settings": "0.4.0-rc.1",
     "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
     "@deepseek-ai/dsh-web": "0.4.0-rc.1",
     "@types/node": "^24.0.0",

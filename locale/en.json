@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Moli Web Fetch",
-    "description": "Fetch dynamic pages, SPAs and micro-frontends through the lightweight Moli headless browser, denoised into clean Markdown."
+    "description": "Fetch dynamic pages, SPAs and micro-frontends through the lightweight Moli headless browser, denoised into clean Markdown.",
+    "detail": "README.md"
   }
 }

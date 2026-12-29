@@ -7,7 +7,7 @@
 ## 核心特性
 
 - **轻量内存占用** — 本地常驻守护进程空闲时仅个位数 MB、渲染时为数十 MB（实测数据见下文），因此资源受限的边缘节点或云服务器上亦可支撑高并发抓取。具体数字与测量条件见「实测内存占用」一节。
-- **企业级微前端与复杂 SPA 全面兼容** — 支持 CDP 动态绕过 CSP（`Page.setBypassCSP`）、可选忽略 TLS 证书错误（`ignoreCertificateErrors`，默认关闭）与 SW 穿透，彻底解决严格内容安全策略阻止动态 `import()` 的问题；并基于 CDP Micro-Clip 排版物化（`Page.captureScreenshot` 1x1 微视口）驱动 Moli 原生排版树计算，联动 W3C 标准 `scrollIntoView({ block: 'nearest' })` 触发展开全量无限滚动与瀑布流卡片列表（零用户脚本注入、零代理劫持）。
+- **企业级微前端与复杂 SPA 全面兼容** — 支持 CDP 动态绕过 CSP（`Page.setBypassCSP`）、可选忽略 TLS 证书错误（`ignoreCertificateErrors`，默认关闭）与 SW 穿透，彻底解决严格内容安全策略阻止动态 `import()` 的问题；直接通过 W3C 标准 `scrollIntoView({ block: 'end', inline: 'nearest' })`（配合 Moli v1.1.11+ 按需排版物化）触发展开全量无限滚动与瀑布流卡片列表（零用户脚本注入、零代理劫持）。
 - **两种灵活运行模式**：
   - `local`（默认）：自动拉起受管的本地 `moli serve` CDP 守护进程，提供最完整的动态 SPA 渲染能力。
   - `cdp`：连接用户自建或远端的 Moli / Chromium CDP 服务。
@@ -22,7 +22,7 @@ web_fetch (tool-web)
         ├─ local: 自动定位 moli 二进制 → 启动并管理 `moli serve` 守护进程 → connectOverCDP
         │           └─ setupPageHooks: 开启 Page.setBypassCSP + 可选证书忽略 + 绕过 Service Worker
         ├─ cdp:   连接用户配置的 remoteEndpoint CDP 端口
-        ├─ page.goto → Micro-Clip 排版物化 + 原生滚动循环 → 等待网络空闲 (networkidle) → page.content()
+        ├─ page.goto → 原生 scrollIntoView 哨兵滚动循环 → 等待网络空闲 (networkidle) → page.content()
         ├─ 降噪管道: LinkeDOM (DOM) → Readability (正文提取) → mdream (转 Markdown)
         └─ 输出 Markdown（关闭 denoise 时输出原始渲染 HTML）
 ```
@@ -41,12 +41,12 @@ Moli 是单个 Rust 进程（没有独立的浏览器进程 + 驱动 + 渲染进
 
 这两件事是单一数字会掩盖的：空闲成本很小，但**单个重型页面就能把一个守护进程推到约 100 MB**，且页面关闭后进程不会回落（`VmHWM` 高水位保持不变）。请按此估算每并发抓取的内存占用，而不是拿一个数字去乘并发数。
 
-这里刻意不把跨引擎数字写成通用宣称，因为实际耗时与内存取决于机器配置、网络状况、引擎版本和目标站点的实时变化（本仓库也不含 Lightpanda 或 Obscura 的测试脚本）。如需在本机实测 Moli 与 Chromium 的原生 CDP 耗时、进程组峰值 RSS 或 Moli 排版耗时剖析，可使用仓库内自带的可选本地基准套件（见 [`benchmarks/README.md`](./benchmarks/README.md)，提供 `pnpm bench:moli`、`pnpm bench:chromium`、`pnpm bench:compare`、`pnpm bench:profile`），以及端到端 Provider 基准测试（`pnpm benchmark`）。可以仅凭本仓库代码与测试确认的是：插件通过 CDP 驱动 Moli、为动态脚本加载绕过 CSP、并通过 Micro-Clip 截图物化排版，使 `IntersectionObserver` 哨兵得以触发。
+这里刻意不把跨引擎数字写成通用宣称，因为实际耗时与内存取决于机器配置、网络状况、引擎版本和目标站点的实时变化（本仓库也不含 Lightpanda 或 Obscura 的测试脚本）。如需在本机实测 Moli 与 Chromium 的原生 CDP 耗时、进程组峰值 RSS 或 Moli 排版耗时剖析，可使用仓库内自带的可选本地基准套件（见 [`benchmarks/README.md`](./benchmarks/README.md)，提供 `pnpm bench:moli`、`pnpm bench:chromium`、`pnpm bench:compare`、`pnpm bench:profile`），以及端到端 Provider 基准测试（`pnpm benchmark`）。可以仅凭本仓库代码与测试确认的是：插件通过 CDP 驱动 Moli、为动态脚本加载绕过 CSP、并通过原生 `scrollIntoView` 使 `IntersectionObserver` 哨兵得以触发。
 
 ## 环境依赖
 
 - DeepSeek Harness (`dsh web`) ≥ `0.4.0-rc.1`（`<0.5.0-0`），Node.js `^24.22.3` 或 `≥ 26.13.1`（与 DSH 0.4.0 运行时要求一致）。
-- **免手动安装**：插件内置**首次使用自动下载安装**能力。若检测到系统中未安装 Moli，会自动下载适配当前操作系统与 CPU 架构（Linux、macOS、Windows x86_64 / arm64）的最新版二进制并解包到 `~/.cache/moli`，开箱即用。
+- **免手动安装**：插件内置**首次使用自动下载安装**能力。若检测到系统中未安装 Moli，会通过原生 `fetch` 自动下载适配当前操作系统与 CPU 架构（Linux、macOS、Windows x86_64 / arm64）的最新版二进制并解包到 `~/.cache/moli`，开箱即用（在 DSH 0.4.0 中由 `@deepseek-ai/dsh-http-proxy` 自动接管全局代理；脱离 DSH 独立运行时可设置 `NODE_USE_ENV_PROXY=1`）。
 - 已有安装的探测顺序为：`moliPath` 配置项 → `MOLI_PATH` 环境变量 → `~/.cache/moli/moli` → `$PATH` 上的 `moli`。**不会扫描 `~/.local/bin`**；你若装在那里，请把它加入 `$PATH`，或直接设置 `moliPath`。
 
 手动安装参考（可选）。发布包会解包到带版本号的目录（`moli-v1.1.9-x86_64-unknown-linux-gnu/`），因此必须用 `--strip-components=1` 才能把二进制落到可预期的路径：
@@ -70,9 +70,7 @@ dsh plugin --profile web add github:GreyRaphael/dsh-web-fetch-moli
 # dsh plugin --profile web add dsh-web-fetch-moli
 ```
 
-> **npm 状态**：`dsh-web-fetch-moli` **尚未发布到 npm registry**
->（`https://registry.npmjs.org/dsh-web-fetch-moli` 在 0.8.0 时返回 404），因此上面的裸包名方式现在会失败。
-> 请先用 `github:` 方式；npm 发布流程见 `CONTRIBUTING.md`。
+> **发布渠道**：`dsh-web-fetch-moli` 当前通过 GitHub 仓库与 GitHub Release（`.tgz`）分发，请使用上方的 `github:` 方式安装；发布流程见 `CONTRIBUTING.md`。
 
 添加后重启 `dsh web` 即可生效。
 

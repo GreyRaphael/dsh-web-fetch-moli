@@ -7,7 +7,7 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plug
 ## Key Highlights
 
 - **Lightweight Footprint** — A local daemon costs single-digit MB at rest and tens of MB while rendering (measured below), so high concurrency stays viable on resource-constrained servers. See [Measured footprint](#measured-footprint) for the numbers and their conditions.
-- **Enterprise Micro-Frontend & Dynamic SPA Compatibility** — Bypasses Content Security Policy (`Page.setBypassCSP`), bypasses Service Worker caching, and can optionally ignore TLS certificate errors (`ignoreCertificateErrors`, off by default). Drives native Moli layout tree computation via CDP Micro-Clip layout materialization (`Page.captureScreenshot` 1x1 micro-viewport) and triggers W3C standard `scrollIntoView({ block: 'nearest' })` without any user-script monkey-patching, cleanly rendering complex micro-frontends (Alibaba Alfa, qiankun, single-spa) that require full dynamic-script execution.
+- **Enterprise Micro-Frontend & Dynamic SPA Compatibility** — Bypasses Content Security Policy (`Page.setBypassCSP`), bypasses Service Worker caching, and can optionally ignore TLS certificate errors (`ignoreCertificateErrors`, off by default). Triggers W3C standard `scrollIntoView({ block: 'end', inline: 'nearest' })` (with Moli v1.1.11+ on-demand layout materialization) without any user-script monkey-patching, cleanly rendering complex micro-frontends (Alibaba Alfa, qiankun, single-spa) that require full dynamic-script execution.
 - **Two Flexible Backends**:
   - `local` *(default)*: Automatically manages a local `moli serve` daemon over CDP, providing full SPA and micro-frontend execution.
   - `cdp`: Connects to an existing remote Moli or Chromium CDP service over Chrome DevTools Protocol.
@@ -22,7 +22,7 @@ web_fetch (tool-web)
         ├─ local: resolves moli binary → manages `moli serve` daemon → connectOverCDP
         │           └─ setupPageHooks: Page.setBypassCSP + optional ignoreCertErrors + bypassServiceWorker
         ├─ cdp:   connectOverCDP(remoteEndpoint)
-        ├─ page.goto → Micro-Clip layout materialization + native scroll loop → settle (networkidle) → page.content()
+        ├─ page.goto → native scrollIntoView sentinel loop → settle (networkidle) → page.content()
         ├─ denoise: LinkeDOM (DOM) → Readability (article extract) → mdream (Markdown)
         └─ Markdown (or raw HTML when denoise is disabled)
 ```
@@ -53,13 +53,13 @@ harnesses). If you want to reproduce local Moli vs. Chromium CDP timings, proces
 profiles on your own machine, this repository includes an opt-in local suite under
 [`benchmarks/README.md`](./benchmarks/README.md) (`pnpm bench:moli`, `pnpm bench:chromium`, `pnpm bench:compare`,
 `pnpm bench:profile`) alongside the end-to-end provider benchmark (`pnpm benchmark`). What can be stated from this
-repository's own code and tests: the plugin drives Moli over CDP, bypasses CSP for dynamic script loading, and
-materializes layout via Micro-Clip screenshots so `IntersectionObserver` sentinels fire.
+repository's own code and tests: the plugin drives Moli over CDP, bypasses CSP for dynamic script loading, and triggers
+native `scrollIntoView` so `IntersectionObserver` sentinels fire.
 
 ## Requirements
 
 - DeepSeek Harness (`dsh web`) ≥ `0.4.0-rc.1` (`<0.5.0-0`), Node.js `^24.22.3` or `≥ 26.13.1` (matching DSH 0.4.0's runtime requirement).
-- **Zero manual setup**: the plugin features **automatic download on first use**. If no `moli` binary is detected, it downloads and unpacks the latest release binary matching your OS and architecture (Linux, macOS, Windows x86_64 / arm64) into `~/.cache/moli`.
+- **Zero manual setup**: the plugin features **automatic download on first use**. If no `moli` binary is detected, it downloads and unpacks the latest release binary matching your OS and architecture (Linux, macOS, Windows x86_64 / arm64) into `~/.cache/moli` via native `fetch` (under DSH 0.4.0, `@deepseek-ai/dsh-http-proxy` automatically routes `fetch` through configured HTTP proxy env vars; for standalone runs outside DSH, pass `NODE_USE_ENV_PROXY=1`).
 - Existing installations are detected in this order: the `moliPath` setting → the `MOLI_PATH` environment variable → `~/.cache/moli/moli` → `moli` on `$PATH`. There is **no scan of `~/.local/bin`**; if you install Moli there, either put it on `$PATH` or set `moliPath`.
 
 Manual installation (optional). The release archive unpacks into a versioned directory
@@ -87,9 +87,8 @@ dsh plugin --profile web add github:GreyRaphael/dsh-web-fetch-moli
 # dsh plugin --profile web add dsh-web-fetch-moli
 ```
 
-> **npm status:** `dsh-web-fetch-moli` is **not yet on the npm registry**
-> (`https://registry.npmjs.org/dsh-web-fetch-moli` returns 404 as of 0.8.0), so the bare-name form will fail today.
-> Use the `github:` form above. `CONTRIBUTING.md` states how an npm release is produced.
+> **npm status:** `dsh-web-fetch-moli` is distributed via GitHub Releases / git specifiers rather than the npm registry,
+> so use the `github:` form above (or install the release `.tgz`). `CONTRIBUTING.md` documents the release flow.
 
 After adding, restart `dsh web` to load the plugin.
 
