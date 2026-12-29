@@ -111,7 +111,7 @@ jobs:
           		throw new Error("lib/client.js does not call window.__ModuleLoader__.load");
           	}
 
-          	// 2b. Stylesheets must ride the registration's `meta.stylesheets`
+          	// 2b. Stylesheets must ride the registration meta.stylesheets
           	//     (installed and removed by the renderer), never a hand-injected
           	//     <style> tag that outlives the module.
           	if (/createElement\(\s*["\x27]style["\x27]\s*\)/.test(clientSrc)) {
