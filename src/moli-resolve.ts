@@ -179,6 +179,16 @@ export async function withFsLockRetry<T>(op: () => Promise<T> | T, label: string
   }
 }
 
+/** Whether an optional lifecycle signal has fired (a function call, so TypeScript never narrows it). */
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
+}
+
+/** Combine a local deadline with an optional lifecycle signal. */
+function withAbort(local: AbortSignal, outer: AbortSignal | undefined): AbortSignal {
+  return outer === undefined ? local : AbortSignal.any([local, outer])
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => { setTimeout(resolve, ms) })
 }
@@ -231,13 +241,14 @@ export async function getLocalMoliVersion(binaryPath: string): Promise<string | 
  *
  * @returns latest semver string (e.g. '1.1.6'), or null if network is offline.
  */
-export async function fetchLatestMoliReleaseTag(): Promise<string | null> {
+export async function fetchLatestMoliReleaseTag(signal?: AbortSignal): Promise<string | null> {
+  if (isAborted(signal)) return null
   // 1. Try curl (fast, respects system & shell proxy envs)
   try {
     const stdout = await runCommand(
       'curl',
       ['-sI', '--connect-timeout', '5', '--max-time', '8', MOLI_LATEST_RELEASE_URL],
-      { timeout: 9_000 },
+      { timeout: 9_000, ...signal === undefined ? {} : { signal } },
     )
     const match = stdout.match(/location:.*tag\/v?([0-9A-Za-z.-]+)/i)
     if (match?.[1]) {
@@ -248,11 +259,12 @@ export async function fetchLatestMoliReleaseTag(): Promise<string | null> {
   }
 
   // 2. Fallback to native fetch
+  if (isAborted(signal)) return null
   try {
     const resp = await fetch(MOLI_LATEST_RELEASE_URL, {
       method: 'HEAD',
       redirect: 'manual',
-      signal: AbortSignal.timeout(6000),
+      signal: withAbort(AbortSignal.timeout(6000), signal),
     })
     const location = resp.headers.get('location') ?? ''
     const match = location.match(/tag\/v?([0-9A-Za-z.-]+)/i)
@@ -380,6 +392,8 @@ export interface SyncMoliOptions {
   forceCheck?: boolean
   /** Custom check interval budget in ms (defaults to 24h). */
   checkIntervalMs?: number
+  /** Lifecycle signal (e.g. `ctx.fiber.signal`): aborts the remote check and any download it starts. */
+  signal?: AbortSignal
 }
 
 /** Parse a three-component semver string into [major, minor, patch]. */
@@ -467,17 +481,21 @@ export async function syncLatestMoliBinary(
   const syncPromise = (async () => {
     try {
       const [latestReleaseVer, localVer] = await Promise.all([
-        fetchLatestMoliReleaseTag(),
+        fetchLatestMoliReleaseTag(options?.signal),
         getLocalMoliVersion(targetBinaryPath),
       ])
 
+      if (isAborted(options?.signal)) return
       if (latestReleaseVer !== null) {
         if (localVer === null || isNewerVersion(latestReleaseVer, localVer)) {
           console.info(
             `[dsh-web-fetch-moli] New Moli release available: ${localVer ?? 'missing'} -> v${latestReleaseVer}. ` +
             `Updating Moli binary...`,
           )
-          await downloadLatestMoliBinary(destDir, { forceOverwrite: true })
+          await downloadLatestMoliBinary(destDir, {
+            forceOverwrite: true,
+            ...options?.signal === undefined ? {} : { signal: options.signal },
+          })
         }
 
         // Only stamp when remote check actually succeeded
@@ -513,7 +531,7 @@ export async function syncLatestMoliBinary(
  * @returns absolute path to executable Moli binary.
  * @throws {Error} if Moli executable cannot be found.
  */
-export async function resolveMoliBinary(configuredPath = ''): Promise<string> {
+export async function resolveMoliBinary(configuredPath = '', signal?: AbortSignal): Promise<string> {
   const trimmed = configuredPath.trim()
   const cached = resolvedMoliCache.get(trimmed)
   if (cached !== undefined && isExecutableFile(cached)) return cached
@@ -544,7 +562,7 @@ export async function resolveMoliBinary(configuredPath = ''): Promise<string> {
   const cachedMoli = join(userHome, '.cache', 'moli', binName)
   if (isExecutableFile(cachedMoli)) {
     resolvedMoliCache.set(trimmed, cachedMoli)
-    void syncLatestMoliBinary().catch(() => {})
+    void syncLatestMoliBinary(undefined, signal === undefined ? undefined : { signal }).catch(() => {})
     return cachedMoli
   }
 
@@ -557,7 +575,7 @@ export async function resolveMoliBinary(configuredPath = ''): Promise<string> {
 
   // 5. Automated fallback: download latest official Moli release if missing
   try {
-    const downloaded = await downloadLatestMoliBinary()
+    const downloaded = await downloadLatestMoliBinary(undefined, signal === undefined ? {} : { signal })
     if (isExecutableFile(downloaded)) {
       resolvedMoliCache.set(trimmed, downloaded)
       return downloaded
@@ -606,8 +624,9 @@ export function getMoliReleaseAsset(): { filename: string; isZip: boolean } {
  */
 export async function downloadLatestMoliBinary(
   destinationDir?: string,
-  options: { forceOverwrite?: boolean } = {},
+  options: { forceOverwrite?: boolean; signal?: AbortSignal } = {},
 ): Promise<string> {
+  const { signal } = options
   const userHome = homedir()
   const destDir = destinationDir ?? join(userHome, '.cache', 'moli')
   mkdirSync(destDir, { recursive: true })
@@ -640,12 +659,14 @@ export async function downloadLatestMoliBinary(
         await runCommand(
           'curl',
           ['-fL', '--connect-timeout', '15', '--max-time', '180', '-o', tempArchive, downloadUrl],
-          { timeout: 190_000 },
+          { timeout: 190_000, ...signal === undefined ? {} : { signal } },
         )
         if (existsSync(tempArchive) && statSync(tempArchive).size > 1000) {
           downloadedViaCurl = true
         }
       } catch {
+        // An aborted lifecycle must not silently retry through fetch.
+        signal?.throwIfAborted()
         // Fallback to fetch
       }
 
@@ -654,7 +675,7 @@ export async function downloadLatestMoliBinary(
           redirect: 'follow',
           // Hard ceiling on the streaming download so a wedged transfer cannot
           // pin the install forever; a slow link still gets the full window.
-          signal: AbortSignal.timeout(190_000),
+          signal: withAbort(AbortSignal.timeout(190_000), signal),
         })
         if (!response.ok) {
           throw new Error(`HTTP ${String(response.status)}: ${response.statusText}`)
@@ -665,7 +686,9 @@ export async function downloadLatestMoliBinary(
         await pipeline(Readable.fromWeb(response.body as any), createWriteStream(tempArchive))
       }
 
+      signal?.throwIfAborted()
       await verifyArchiveDigest(tempArchive, filename, await resolveReleaseDigests())
+      signal?.throwIfAborted()
 
       if (isZip) {
         try {

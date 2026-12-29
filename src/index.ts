@@ -163,21 +163,28 @@ export function apply(ctx: Context, config: Config = {}): void {
     }, 'dsh-web-fetch-moli: restore tool budgets')
   })
 
-  const provider = new MoliFetchProvider(current)
-  ctx.effect(() => () => {
-    // Teardown is best-effort by contract (a disposer that rejects would abort
-    // the rest of the unload), but a silent rejection leaves no trace at all.
-    void provider.dispose().catch((error: unknown) => {
+  // Cordis >= 4.3 (dsh >= 0.4.0): `fiber.signal` aborts as soon as this plugin
+  // starts unloading, so in-flight fetches and binary downloads stop instead of
+  // racing the teardown.
+  const provider = new MoliFetchProvider(current, undefined, ctx.fiber.signal)
+  // An async disposer is awaited by the unload (and its failure is logged by
+  // Cordis), so the managed `moli serve` daemon and CDP connections are gone
+  // before a restart / hot-reload mounts the next instance.
+  ctx.effect(() => async () => {
+    try {
+      await provider.dispose()
+    } catch (error: unknown) {
       console.warn('[dsh-web-fetch-moli] cleanup failed:', error)
-    })
+    }
   }, 'dsh-web-fetch-moli: cleanup daemon and CDP')
   ctx.web.registerFetchProvider(provider)
 
   // Proactively warm up / download binary in background on plugin startup.
   // Read the resolved section, not the raw row: `config` may omit fields, while
-  // the resolved section always carries the defaults.
+  // the resolved section always carries the defaults. Run as a fiber task so
+  // unloading waits for it to settle (it is aborted through `fiber.signal`).
   const initial = current()
   if (initial.backend !== 'cdp') {
-    void resolveMoliBinary(initial.moliPath).catch(() => {})
+    void ctx.fiber.task(() => resolveMoliBinary(initial.moliPath, ctx.fiber.signal)).catch(() => {})
   }
 }

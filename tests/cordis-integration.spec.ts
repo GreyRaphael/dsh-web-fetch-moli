@@ -86,6 +86,42 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
     expect(toolDef.timeoutMs).toBe(30000)
   })
 
+  /**
+   * Cordis >= 4.3 awaits async effect disposers during unload, so the managed
+   * daemon and CDP connections are gone before a restart mounts the next
+   * instance. A fire-and-forget disposer would let `fiber.dispose()` settle first.
+   */
+  it('awaits provider cleanup when the plugin unloads', async () => {
+    const ctx = new Context()
+    await ctx.plugin(WebRuntime, { fetchProvider: 'moli' })
+    const fiber = await ctx.plugin({ name: 'dsh-web-fetch-moli-under-test', inject: ['web'], apply },
+      { backend: 'cdp' } as Config)
+
+    const provider = (ctx.web as any).fetchProviders.get(MOLI_FETCH_PROVIDER_ID)
+    let cleaned = false
+    provider.dispose = async () => {
+      await new Promise(resolve => { setTimeout(resolve, 30) })
+      cleaned = true
+    }
+
+    await fiber.dispose()
+    expect(cleaned).toBe(true)
+    expect((ctx.web as any).fetchProviders.has(MOLI_FETCH_PROVIDER_ID)).toBe(false)
+  })
+
+  it('aborts the provider lifecycle signal once the plugin starts unloading', async () => {
+    const ctx = new Context()
+    await ctx.plugin(WebRuntime, { fetchProvider: 'moli' })
+    const fiber = await ctx.plugin({ name: 'dsh-web-fetch-moli-under-test', inject: ['web'], apply },
+      { backend: 'cdp' } as Config)
+
+    const provider = (ctx.web as any).fetchProviders.get(MOLI_FETCH_PROVIDER_ID)
+    const lifecycle = provider.lifecycleSignal as AbortSignal
+    expect(lifecycle.aborted).toBe(false)
+    await fiber.dispose()
+    expect(lifecycle.aborted).toBe(true)
+  })
+
   it('serves the settings form for its own row, with every field volatile', async () => {
     // What the settings domain serves is derived from the schema alone: a
     // field without `.volatile()` would be missing from the form, and a schema

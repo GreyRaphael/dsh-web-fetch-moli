@@ -615,6 +615,49 @@ describe('MoliFetchProvider', () => {
     expect(code).toBe('WEB_ABORTED')
   })
 
+  /**
+   * The owning plugin fiber's signal (`ctx.fiber.signal`, Cordis >= 4.3) is
+   * folded into every fetch: unloading the plugin must stop in-flight renders
+   * instead of letting them race the teardown.
+   */
+  it('aborts an in-flight fetch with WEB_ABORTED when the plugin lifecycle signal fires', async () => {
+    const lifecycle = new AbortController()
+    class LifecycleProvider extends MoliFetchProvider {
+      constructor() {
+        super(() => ({
+          backend: 'local', moliPath: '', cdpEndpoint: '', shareBrowserContext: true,
+          bypassCsp: true, ignoreCertificateErrors: false, autoScrollSentinel: true, denoise: true,
+          maxConcurrency: 1, challengeWaitMs: 0, challengeRetries: 0,
+        }), undefined, lifecycle.signal)
+      }
+
+      protected async openSession(): Promise<MoliBrowserSession> {
+        return fakeSession({ hangGoto: true })
+      }
+    }
+    const provider = new LifecycleProvider()
+    const pending = codeOf(provider.fetch({ url: 'https://example.com/unload' }))
+    await new Promise(resolve => { setImmediate(resolve) })
+    lifecycle.abort()
+    await expect(pending).resolves.toBe('WEB_ABORTED')
+    await provider.dispose()
+  })
+
+  it('rejects immediately when the plugin lifecycle signal is already aborted', async () => {
+    const lifecycle = new AbortController()
+    lifecycle.abort()
+    class DeadProvider extends MoliFetchProvider {
+      constructor() {
+        super(() => ({
+          backend: 'local', moliPath: '', cdpEndpoint: '', shareBrowserContext: true,
+          bypassCsp: true, ignoreCertificateErrors: false, autoScrollSentinel: true, denoise: true,
+          maxConcurrency: 1, challengeWaitMs: 0, challengeRetries: 0,
+        }), undefined, lifecycle.signal)
+      }
+    }
+    await expect(codeOf(new DeadProvider().fetch({ url: 'https://example.com/x' }))).resolves.toBe('WEB_ABORTED')
+  })
+
   it('survives a networkidle settle timeout (keeps domcontentloaded content)', async () => {
     const result = await new FakeProvider({}, { networkIdleError: true }).fetch({ url: 'https://example.com/spa' })
     expect(result.body.kind).toBe('text')

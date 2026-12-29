@@ -355,11 +355,20 @@ export class MoliFetchProvider implements WebFetchProvider {
   private readonly semaphore: Semaphore
   private readonly cdpPool: CdpConnectionPool
   private readonly moliProcess = new MoliProcessManager()
+  private readonly lifecycleSignal: AbortSignal | undefined
 
+  /**
+   * @param configSource - live config reader.
+   * @param cdpPoolOrConnect - CDP pool (or connect function) override for tests.
+   * @param lifecycleSignal - the owning plugin fiber's signal (`ctx.fiber.signal`); aborting it
+   * cancels in-flight fetches and binary downloads when the plugin unloads.
+   */
   constructor(
     configSource: () => ResolvedConfig,
     cdpPoolOrConnect: CdpConnectionPool | CdpConnect = defaultCdpConnect,
+    lifecycleSignal?: AbortSignal,
   ) {
+    this.lifecycleSignal = lifecycleSignal
     this.configSource = () => resolveConfig(configSource())
     const initial = this.configSource()
     this.semaphore = new Semaphore(effectiveMaxConcurrency(initial))
@@ -387,7 +396,10 @@ export class MoliFetchProvider implements WebFetchProvider {
     const config = this.configSource()
     const url = validateFetchUrl(request.url)
     const timeoutBudget = effectiveTimeoutMs(config)
-    const deadline = new Deadline(signal, timeoutBudget)
+    const outer = signal === undefined
+      ? this.lifecycleSignal
+      : this.lifecycleSignal === undefined ? signal : AbortSignal.any([signal, this.lifecycleSignal])
+    const deadline = new Deadline(outer, timeoutBudget)
 
     let acquired = false
     try {
@@ -436,7 +448,7 @@ export class MoliFetchProvider implements WebFetchProvider {
       endpoint = normalizeCdpEndpoint(config.cdpEndpoint)
     } else {
       // Local managed Moli serve daemon
-      const moliBin = await resolveMoliBinary(config.moliPath)
+      const moliBin = await resolveMoliBinary(config.moliPath, deadline.signal)
       deadline.throwIfAborted()
       endpoint = await this.moliProcess.ensure(moliBin)
       deadline.throwIfAborted()

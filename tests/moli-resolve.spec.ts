@@ -63,6 +63,27 @@ describe('moli-resolve', () => {
     expect(isExecutableFile(bin)).toBe(true)
   })
 
+  it('fetchLatestMoliReleaseTag returns null without touching the network when already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(fetchLatestMoliReleaseTag(controller.signal)).resolves.toBeNull()
+  })
+
+  it('downloadLatestMoliBinary honors an already-aborted lifecycle signal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'moli-abort-'))
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const controller = new AbortController()
+    controller.abort()
+    try {
+      await expect(
+        downloadLatestMoliBinary(dir, { forceOverwrite: true, signal: controller.signal }),
+      ).rejects.toThrow()
+    } finally {
+      info.mockRestore()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('getPluginPackageVersion returns valid semver from package.json', () => {
     const ver = getPluginPackageVersion()
     expect(ver).toMatch(/^\d+\.\d+\.\d+/)
