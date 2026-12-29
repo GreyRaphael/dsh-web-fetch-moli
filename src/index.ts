@@ -10,12 +10,14 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/cordis-plugin-loader'
+import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-web'
 import { Config, effectiveTimeoutMs, resolveConfig } from './config.ts'
 import type { ResolvedConfig } from './config.ts'
-import { MoliFetchProvider } from './provider.ts'
+import { MOLI_FETCH_PROVIDER_ID, MoliFetchProvider } from './provider.ts'
 import { resolveMoliBinary } from './moli-resolve.ts'
 
 export {
@@ -123,6 +125,56 @@ const TOOL_BUDGET_HEADROOM_MS = 5_000
 export function apply(ctx: Context, config: Config = {}): void {
   const current = (): ResolvedConfig => resolveConfig(config)
 
+  // Track `web.fetchProvider` from the optional `settings` service so we only
+  // adjust `web_fetch`'s tool timeout budget while Moli is the active fetch
+  // provider, and declare `auto: false` because this plugin ships its own
+  // bundle-configuration card (`src/client/card.tsx`).
+  let settingsPresent = false
+  let configuredWebFetchProvider: string | undefined
+  let syncingWebSettings = false
+
+  const syncWebFetchProvider = (settings: Context['settings']): void => {
+    if (syncingWebSettings) return
+    syncingWebSettings = true
+    try {
+      const descriptor = settings.describe?.().find(entry => entry.ns === 'web')
+      const value = descriptor?.value as { fetchProvider?: unknown } | undefined
+      configuredWebFetchProvider = typeof value?.fetchProvider === 'string' && value.fetchProvider !== ''
+        ? value.fetchProvider
+        : undefined
+    } catch {
+      // Partial or unavailable settings mock — leave previous reading intact.
+    } finally {
+      syncingWebSettings = false
+    }
+  }
+
+  ctx.inject(['settings'], (settingsCtx) => {
+    settingsPresent = true
+    settingsCtx.effect(
+      () => settingsCtx.settings.configure({ auto: false }, ctx.fiber),
+      'dsh-web-fetch-moli: disable auto settings page',
+    )
+    syncWebFetchProvider(settingsCtx.settings)
+    settingsCtx.on('settings/document-updated', (ns) => {
+      if (ns === 'web') syncWebFetchProvider(settingsCtx.settings)
+    })
+    settingsCtx.effect(() => () => {
+      settingsPresent = false
+      configuredWebFetchProvider = undefined
+    }, 'dsh-web-fetch-moli: clear web provider tracking')
+  })
+
+  const isMoliActiveFetchProvider = (): boolean => {
+    const explicit = configuredWebFetchProvider ?? (process.env.DSH_WEB_FETCH_PROVIDER || undefined)
+    if (explicit !== undefined) return explicit === MOLI_FETCH_PROVIDER_ID
+    const providers = ctx.web.listProviders().fetch
+    if (!providers.some(entry => entry.id === MOLI_FETCH_PROVIDER_ID)) return false
+    // With `settings` present and no explicit `fetchProvider`, `dsh-web` only
+    // auto-selects Moli when it is the sole registered fetch provider.
+    return settingsPresent ? providers.length === 1 : true
+  }
+
   // `web_fetch` is declared by `tool-web` with a 30s default budget, but this
   // provider's deadline is configurable up to MAX_TIMEOUT_MS. A moli fetch that
   // legitimately needs 90s would otherwise be killed by the tool layer at 30s.
@@ -130,22 +182,32 @@ export function apply(ctx: Context, config: Config = {}): void {
   // The budget has to be adjusted on the resolved tool definition carried by
   // `exec.definition` (which works under both Native and PTC roots in dsh >=
   // 0.3.0-rc.1) because that is the object `timeout-policy` reads, and it is a
-  // shared registry object — so every write is recorded and undone on unload.
-  // Without the restore, an unload or a lowered setting would leave the tool
-  // carrying a raised budget forever, and a later remount would treat that as
-  // the baseline.
+  // shared registry object — so every write is recorded and undone on unload
+  // or when another fetch provider (e.g. `http`) becomes active.
   const originalTimeouts = new Map<ToolDefinition, number | undefined>()
+  const restoreToolBudget = (tool: ToolDefinition): void => {
+    if (!originalTimeouts.has(tool)) return
+    const timeoutMs = originalTimeouts.get(tool)
+    originalTimeouts.delete(tool)
+    if (timeoutMs === undefined) delete tool.timeoutMs
+    else tool.timeoutMs = timeoutMs
+  }
+
   ctx.inject(['tools'], (toolsCtx) => {
     toolsCtx.on('tools/execute', (exec, next) => {
       if (exec.name === 'web_fetch') {
         const tool = exec.definition
         if (tool !== undefined) {
-          const budget = effectiveTimeoutMs(current()) + TOOL_BUDGET_HEADROOM_MS
-          const base = originalTimeouts.has(tool) ? originalTimeouts.get(tool) : tool.timeoutMs
-          const desired = typeof base === 'number' ? Math.max(base, budget) : budget
-          if (tool.timeoutMs !== desired) {
-            if (!originalTimeouts.has(tool)) originalTimeouts.set(tool, tool.timeoutMs)
-            tool.timeoutMs = desired
+          if (!isMoliActiveFetchProvider()) {
+            restoreToolBudget(tool)
+          } else {
+            const budget = effectiveTimeoutMs(current()) + TOOL_BUDGET_HEADROOM_MS
+            const base = originalTimeouts.has(tool) ? originalTimeouts.get(tool) : tool.timeoutMs
+            const desired = typeof base === 'number' ? Math.max(base, budget) : budget
+            if (tool.timeoutMs !== desired) {
+              if (!originalTimeouts.has(tool)) originalTimeouts.set(tool, tool.timeoutMs)
+              tool.timeoutMs = desired
+            }
           }
         }
       }
@@ -153,11 +215,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     }, { prepend: true })
 
     toolsCtx.effect(() => () => {
-      for (const [tool, timeoutMs] of originalTimeouts) {
-        if (timeoutMs === undefined) delete tool.timeoutMs
-        else tool.timeoutMs = timeoutMs
-      }
-      originalTimeouts.clear()
+      for (const tool of [...originalTimeouts.keys()]) restoreToolBudget(tool)
     }, 'dsh-web-fetch-moli: restore tool budgets')
   })
 
@@ -176,6 +234,23 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
   }, 'dsh-web-fetch-moli: cleanup daemon and CDP')
   ctx.web.registerFetchProvider(provider)
+
+  // Reconcile daemon/pool/semaphore state immediately on live profile edits
+  // (e.g. switching local <-> cdp, changing moliPath / cdpEndpoint / maxConcurrency).
+  ctx.on('loader/volatile-update', (paths) => {
+    const changed = new Set(
+      Array.isArray(paths)
+        ? paths.map(path => path[0]).filter((key): key is string => typeof key === 'string')
+        : [],
+    )
+    void ctx.fiber.task(async () => {
+      await provider.handleConfigUpdate(changed.size > 0 ? changed : undefined)
+      const next = current()
+      if (next.backend !== 'cdp' && (changed.size === 0 || changed.has('backend') || changed.has('moliPath'))) {
+        await resolveMoliBinary(next.moliPath, ctx.fiber.signal)
+      }
+    }).catch(() => {})
+  })
 
   // Proactively warm up / download binary in background on plugin startup.
   // Read the resolved section, not the raw row: `config` may omit fields, while

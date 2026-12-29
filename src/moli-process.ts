@@ -51,9 +51,11 @@ const HEALTH_CHECK_TTL_MS = 10_000
 export class MoliProcessManager {
   private child: ChildProcess | undefined
   private endpoint: string | undefined
+  private binaryPath: string | undefined
   private lastHealthyAt = 0
   private healthCheck: { child: ChildProcess; promise: Promise<boolean> } | undefined
   private starting: Promise<string> | undefined
+  private startingBinaryPath: string | undefined
   private startGeneration = 0
   private stderrBuffer: string[] = []
   private disposed = false
@@ -61,6 +63,11 @@ export class MoliProcessManager {
   /** Get the current live endpoint if running. */
   get currentEndpoint(): string | undefined {
     return this.endpoint
+  }
+
+  /** Get the executable path the current live daemon was spawned with. */
+  get currentBinaryPath(): string | undefined {
+    return this.binaryPath
   }
 
   /**
@@ -79,52 +86,68 @@ export class MoliProcessManager {
     if (this.child && this.endpoint) {
       const currentChild = this.child
       const currentEndpoint = this.endpoint
-      const alive = currentChild.exitCode === null && currentChild.signalCode === null
-      if (alive && Date.now() - this.lastHealthyAt < HEALTH_CHECK_TTL_MS) {
-        return currentEndpoint
-      }
-      let isLive = false
-      if (alive) {
-        // Deduplicate concurrent health probes for the same daemon after TTL expiry.
-        if (this.healthCheck?.child !== currentChild) {
-          const probe = this.checkEndpointHealthy(currentEndpoint, 500).finally(() => {
-            if (this.healthCheck?.promise === probe) this.healthCheck = undefined
-          })
-          this.healthCheck = { child: currentChild, promise: probe }
-        }
-        isLive = await this.healthCheck.promise
-      }
-      if (this.disposed) {
-        throw new Error('moli process manager is disposed; cannot start a new daemon')
-      }
-      if (isLive && this.child === currentChild && this.endpoint === currentEndpoint) {
-        this.lastHealthyAt = Date.now()
-        return currentEndpoint
-      }
-      // Stale or dead process. Stop only if this exact child is still registered;
-      // a concurrent caller or explicit stop() may already have swapped in a
-      // replacement daemon, which a late probe must never kill.
-      if (this.child === currentChild) {
+      // If the configured executable changed (e.g. hot-reloaded `moliPath`),
+      // recycle the daemon instead of reusing the previous binary.
+      if (this.binaryPath !== undefined && this.binaryPath !== moliPath) {
         await this.stop()
-        // A concurrent dispose may have raced the recoverable stop.
         if (this.disposed) {
           throw new Error('moli process manager is disposed; cannot start a new daemon')
         }
-      }
-      // If a concurrent caller already finished bringing up a fresh replacement
-      // while we were probing or stopping the stale daemon, reuse it immediately.
-      if (
-        this.child
-        && this.child !== currentChild
-        && this.endpoint
-        && this.child.exitCode === null
-        && this.child.signalCode === null
-      ) {
-        return this.endpoint
+      } else {
+        const alive = currentChild.exitCode === null && currentChild.signalCode === null
+        if (alive && Date.now() - this.lastHealthyAt < HEALTH_CHECK_TTL_MS) {
+          return currentEndpoint
+        }
+        let isLive = false
+        if (alive) {
+          // Deduplicate concurrent health probes for the same daemon after TTL expiry.
+          if (this.healthCheck?.child !== currentChild) {
+            const probe = this.checkEndpointHealthy(currentEndpoint, 500).finally(() => {
+              if (this.healthCheck?.promise === probe) this.healthCheck = undefined
+            })
+            this.healthCheck = { child: currentChild, promise: probe }
+          }
+          isLive = await this.healthCheck.promise
+        }
+        if (this.disposed) {
+          throw new Error('moli process manager is disposed; cannot start a new daemon')
+        }
+        if (isLive && this.child === currentChild && this.endpoint === currentEndpoint) {
+          this.lastHealthyAt = Date.now()
+          return currentEndpoint
+        }
+        // Stale or dead process. Stop only if this exact child is still registered;
+        // a concurrent caller or explicit stop() may already have swapped in a
+        // replacement daemon, which a late probe must never kill.
+        if (this.child === currentChild) {
+          await this.stop()
+          // A concurrent dispose may have raced the recoverable stop.
+          if (this.disposed) {
+            throw new Error('moli process manager is disposed; cannot start a new daemon')
+          }
+        }
+        // If a concurrent caller already finished bringing up a fresh replacement
+        // while we were probing or stopping the stale daemon, reuse it immediately.
+        if (
+          this.child
+          && this.child !== currentChild
+          && this.endpoint
+          && (this.binaryPath === undefined || this.binaryPath === moliPath)
+          && this.child.exitCode === null
+          && this.child.signalCode === null
+        ) {
+          return this.endpoint
+        }
       }
     }
 
-    if (this.starting) return this.starting
+    if (this.starting && this.startingBinaryPath === moliPath) return this.starting
+    if (this.starting) {
+      await this.stop()
+      if (this.disposed) {
+        throw new Error('moli process manager is disposed; cannot start a new daemon')
+      }
+    }
 
     const generation = ++this.startGeneration
     const startAttempt = (async () => {
@@ -148,6 +171,7 @@ export class MoliProcessManager {
 
         const child = this.spawnDaemon(moliPath, args)
         this.child = child
+        this.binaryPath = moliPath
 
         // Drain stdout: a piped-but-unread stdout fills the OS pipe buffer
         // (~64KB) and the daemon wedges inside a write() call — the exact
@@ -166,6 +190,7 @@ export class MoliProcessManager {
           if (this.child === child) {
             this.child = undefined
             this.endpoint = undefined
+            this.binaryPath = undefined
             this.lastHealthyAt = 0
             if (this.healthCheck?.child === child) this.healthCheck = undefined
           }
@@ -175,6 +200,7 @@ export class MoliProcessManager {
           if (this.child === child) {
             this.child = undefined
             this.endpoint = undefined
+            this.binaryPath = undefined
             this.lastHealthyAt = 0
             if (this.healthCheck?.child === child) this.healthCheck = undefined
           }
@@ -238,10 +264,14 @@ export class MoliProcessManager {
         // registered its own attempt since — only the latest attempt may
         // clear the slot, or that ensure()'s dedup would be lost and a third
         // daemon could be spawned alongside a live one.
-        if (this.startGeneration === generation) this.starting = undefined
+        if (this.startGeneration === generation) {
+          this.starting = undefined
+          this.startingBinaryPath = undefined
+        }
       }
     })()
 
+    this.startingBinaryPath = moliPath
     this.starting = startAttempt
     return startAttempt
   }
@@ -254,9 +284,11 @@ export class MoliProcessManager {
     const child = this.child
     this.child = undefined
     this.endpoint = undefined
+    this.binaryPath = undefined
     this.lastHealthyAt = 0
     this.healthCheck = undefined
     this.starting = undefined
+    this.startingBinaryPath = undefined
 
     if (!child) return
 

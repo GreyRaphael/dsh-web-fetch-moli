@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import WebRuntime from '@deepseek-ai/dsh-web'
 import { apply, MOLI_FETCH_PROVIDER_ID, WEB_FETCH_MOLI_SETTINGS_NAMESPACE } from '../src/index.ts'
-import { Config, effectiveTimeoutMs, resolveConfig, type ResolvedConfig } from '../src/config.ts'
+import { Config, resolveConfig, type ResolvedConfig } from '../src/config.ts'
 
 describe('dsh-web-fetch-moli Cordis integration', () => {
   it('registers moli fetch provider into ctx.web', async () => {
@@ -201,5 +201,114 @@ describe('dsh-web-fetch-moli Cordis integration', () => {
     expect(resolved.backend).toBe('local')
     expect(resolved.timeoutMs).toBe(90_000)
     expect(resolved.maxConcurrency).toBeUndefined()
+  })
+
+  it('registers settings.configure({ auto: false }, ctx.fiber) and cleans it up on unload', async () => {
+    const ctx = new Context()
+    await ctx.plugin(WebRuntime, { fetchProvider: 'moli' })
+
+    const disposed = vi.fn()
+    const configure = vi.fn(() => disposed)
+    ctx.provide('settings', {
+      configure,
+      describe: () => [{ ns: 'web', value: { fetchProvider: 'moli' } }],
+    })
+
+    const fiber = await ctx.plugin({ name: 'dsh-web-fetch-moli-under-test', inject: ['web'], apply },
+      { backend: 'cdp' } as Config)
+    await Promise.resolve()
+
+    expect(configure).toHaveBeenCalledTimes(1)
+    expect(configure).toHaveBeenCalledWith({ auto: false }, fiber.ctx.fiber)
+
+    await fiber.dispose()
+    expect(disposed).toHaveBeenCalledTimes(1)
+  })
+
+  it('scopes web_fetch timeout budget adjustments to when moli is the active fetchProvider', async () => {
+    const ctx = new Context()
+    await ctx.plugin(WebRuntime, { fetchProvider: 'http' })
+
+    let activeFetchProvider: string | undefined = 'http'
+    ctx.provide('settings', {
+      configure: () => () => {},
+      describe: () => [{ ns: 'web', value: { fetchProvider: activeFetchProvider } }],
+    })
+
+    const toolDef: { name: string; timeoutMs?: number } = { name: 'web_fetch', timeoutMs: 30_000 }
+    ctx.provide('tools', { get: (name: string) => name === 'web_fetch' ? toolDef : undefined })
+
+    const fiber = await ctx.plugin({ name: 'dsh-web-fetch-moli-under-test', inject: ['web'], apply },
+      { backend: 'cdp', timeoutMs: 90_000 } as Config)
+    await Promise.resolve()
+
+    // While `http` is configured as fetchProvider, Moli must leave `web_fetch`'s 30s budget untouched.
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => ({ status: 200 }))
+    expect(toolDef.timeoutMs).toBe(30_000)
+
+    // Switching web.fetchProvider to `moli` activates the raised budget.
+    activeFetchProvider = 'moli'
+    ;(ctx as any).emit('settings/document-updated', 'web', 1)
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => ({ status: 200 }))
+    expect(toolDef.timeoutMs).toBe(95_000)
+
+    // Switching back to `http` restores the original 30s baseline immediately on the next call.
+    activeFetchProvider = 'http'
+    ;(ctx as any).emit('settings/document-updated', 'web', 2)
+    await (ctx as any).waterfall('tools/execute', { name: 'web_fetch', definition: toolDef }, async () => ({ status: 200 }))
+    expect(toolDef.timeoutMs).toBe(30_000)
+
+    await fiber.dispose()
+  })
+
+  it('reconciles daemon and CDP pool on loader/volatile-update without churning on unrelated edits', async () => {
+    const ctx = new Context()
+    await ctx.plugin(WebRuntime, { fetchProvider: 'moli' })
+
+    const live: { current: Config } = { current: Config({ backend: 'local', cdpEndpoint: '127.0.0.1:9222' }) }
+    const fiber = await ctx.plugin({ name: 'dsh-web-fetch-moli-under-test', inject: ['web'], apply }, {
+      get backend() { return live.current.backend },
+      get moliPath() { return live.current.moliPath },
+      get cdpEndpoint() { return live.current.cdpEndpoint },
+      get denoise() { return live.current.denoise },
+      get maxConcurrency() { return live.current.maxConcurrency },
+    })
+
+    const provider = (ctx.web as any).fetchProviders.get(MOLI_FETCH_PROVIDER_ID)
+    const moliProcess = provider.moliProcess as { currentEndpoint?: string; stop: () => Promise<void> }
+    const cdpPool = provider.cdpPool as { currentEndpoint?: string; reset: () => Promise<void> }
+
+    // Seed fake active daemon + pooled socket pointing at it.
+    ;(moliProcess as any).endpoint = 'http://127.0.0.1:41234'
+    ;(cdpPool as any).endpoint = 'http://127.0.0.1:41234'
+    const stopSpy = vi.spyOn(moliProcess, 'stop').mockImplementation(async () => {
+      ;(moliProcess as any).endpoint = undefined
+    })
+    const resetSpy = vi.spyOn(cdpPool, 'reset').mockImplementation(async () => {
+      ;(cdpPool as any).endpoint = ''
+    })
+
+    // 1. Unrelated edit (`denoise`) leaves daemon and CDP pool untouched.
+    live.current = Config({ backend: 'local', denoise: false })
+    ;(fiber.ctx as any).emit('loader/volatile-update', [['denoise']])
+    await new Promise(resolve => { setImmediate(resolve) })
+    expect(stopSpy).not.toHaveBeenCalled()
+    expect(resetSpy).not.toHaveBeenCalled()
+
+    // 2. Switching backend from `local` to `cdp` stops the local daemon and drops its pooled socket.
+    live.current = Config({ backend: 'cdp', cdpEndpoint: '127.0.0.1:9222' })
+    ;(fiber.ctx as any).emit('loader/volatile-update', [['backend']])
+    await new Promise(resolve => { setImmediate(resolve) })
+    expect(stopSpy).toHaveBeenCalledTimes(1)
+    expect(resetSpy).toHaveBeenCalledTimes(1)
+
+    // 3. Updating `cdpEndpoint` resets a pooled socket connected to the old endpoint.
+    ;(cdpPool as any).endpoint = 'http://127.0.0.1:9222'
+    live.current = Config({ backend: 'cdp', cdpEndpoint: '127.0.0.1:9333' })
+    ;(fiber.ctx as any).emit('loader/volatile-update', [['cdpEndpoint']])
+    await new Promise(resolve => { setImmediate(resolve) })
+    expect(resetSpy).toHaveBeenCalledTimes(2)
+
+    await fiber.dispose()
   })
 })

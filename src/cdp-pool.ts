@@ -53,6 +53,11 @@ export class CdpConnectionPool {
    */
   constructor(private readonly connect: CdpConnect) {}
 
+  /** Currently connected CDP endpoint, if any. */
+  get currentEndpoint(): string | undefined {
+    return this.endpoint === '' ? undefined : this.endpoint
+  }
+
   /**
    * Lease a fetch's page on the shared connection, connecting (or
    * reconnecting) first if needed.
@@ -117,12 +122,10 @@ export class CdpConnectionPool {
   }
 
   /**
-   * Drop the shared connection and make disposal terminal: later acquires fail
-   * instead of reconnecting. Idempotent, so a second call (unload racing an
-   * explicit dispose) is a no-op rather than a second close.
+   * Drop the shared connection while keeping the pool reusable for future
+   * acquires (used on live config changes such as backend or endpoint switches).
    */
-  async dispose(): Promise<void> {
-    this.disposed = true
+  async reset(): Promise<void> {
     const browser = this.browser
     this.browser = undefined
     this.endpoint = ''
@@ -130,6 +133,16 @@ export class CdpConnectionPool {
     this.connectingEndpoint = ''
     this.generation++
     await browser?.close().catch(() => {})
+  }
+
+  /**
+   * Drop the shared connection and make disposal terminal: later acquires fail
+   * instead of reconnecting. Idempotent, so a second call (unload racing an
+   * explicit dispose) is a no-op rather than a second close.
+   */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    await this.reset()
   }
 
   /** The shared connection for `endpoint`, connecting or reconnecting as needed. */

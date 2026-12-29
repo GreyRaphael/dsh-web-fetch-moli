@@ -352,6 +352,50 @@ export class MoliFetchProvider implements WebFetchProvider {
   }
 
   /**
+   * Reconcile running daemon, pooled CDP socket, and concurrency limit after a
+   * live config update (`loader/volatile-update`), without restarting unrelated
+   * state when only per-fetch options (e.g. `denoise`, `timeoutMs`) changed.
+   */
+  async handleConfigUpdate(changedFields?: ReadonlySet<string>): Promise<void> {
+    const next = this.configSource()
+    if (changedFields === undefined || changedFields.has('maxConcurrency') || changedFields.has('backend')) {
+      this.semaphore.resize(effectiveMaxConcurrency(next))
+    }
+
+    if (next.backend === 'cdp') {
+      // Switching to remote CDP: stop any idle managed local daemon immediately
+      // and release a pooled socket still pointing at it or at a previous endpoint.
+      const localEndpoint = this.moliProcess.currentEndpoint
+      if (localEndpoint !== undefined) {
+        await this.moliProcess.stop()
+      }
+      const pooled = this.cdpPool.currentEndpoint
+      if (pooled !== undefined) {
+        let targetEndpoint: string | undefined
+        try { targetEndpoint = normalizeCdpEndpoint(next.cdpEndpoint) } catch { targetEndpoint = undefined }
+        if (pooled === localEndpoint || targetEndpoint === undefined || pooled !== targetEndpoint) {
+          await this.cdpPool.reset()
+        }
+      }
+      return
+    }
+
+    // Local backend: drop a pooled connection left over from remote CDP mode,
+    // and recycle the local daemon when `moliPath` changed.
+    const localEndpoint = this.moliProcess.currentEndpoint
+    const pooled = this.cdpPool.currentEndpoint
+    if (pooled !== undefined && pooled !== localEndpoint) {
+      await this.cdpPool.reset()
+    }
+    if ((changedFields === undefined || changedFields.has('moliPath')) && localEndpoint !== undefined) {
+      await this.moliProcess.stop()
+      if (this.cdpPool.currentEndpoint === localEndpoint) {
+        await this.cdpPool.reset()
+      }
+    }
+  }
+
+  /**
    * Graceful cleanup of daemon processes and shared CDP connections.
    *
    * moliProcess.dispose() runs first: it flips the manager's disposed flag, so an

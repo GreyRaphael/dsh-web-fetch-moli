@@ -382,4 +382,24 @@ describe('CdpConnectionPool profile mode', () => {
     expect(strander.closed).toBe(true)
     expect(calls).toHaveLength(1) // the connection is healthy — no reconnect
   })
+
+  it('reset() closes the current shared connection while keeping the pool reusable', async () => {
+    const first = new FakeConnection()
+    const second = new FakeConnection()
+    const { connect, calls } = scriptedConnect(first, second)
+    const pool = new CdpConnectionPool(connect)
+
+    await pool.acquire('http://127.0.0.1:9222', 1000, 'isolated')
+    expect(pool.currentEndpoint).toBe('http://127.0.0.1:9222')
+
+    await pool.reset()
+    expect(first.closed).toBe(true)
+    expect(pool.currentEndpoint).toBeUndefined()
+
+    // Unlike dispose(), reset() permits subsequent acquires on a new endpoint.
+    const next = await pool.acquire('http://127.0.0.1:9333', 1000, 'isolated')
+    expect(next.browser).toBe(second.browser)
+    expect(pool.currentEndpoint).toBe('http://127.0.0.1:9333')
+    expect(calls).toHaveLength(2)
+  })
 })

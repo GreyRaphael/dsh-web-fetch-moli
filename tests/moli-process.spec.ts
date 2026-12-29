@@ -459,4 +459,37 @@ describe('MoliProcessManager disposal and cleanup', () => {
       await manager.killAll()
     }
   })
+
+  it('restarts the daemon when ensure() is called with a different moliPath', { timeout: 10_000 }, async () => {
+    const spawnedPaths: string[] = []
+    class PathTrackingManager extends FakeDaemonManager {
+      protected override checkEndpointHealthy(): Promise<boolean> {
+        return Promise.resolve(true)
+      }
+
+      protected override spawnDaemon(moliPath: string, args: string[]) {
+        spawnedPaths.push(moliPath)
+        return super.spawnDaemon(moliPath, args)
+      }
+    }
+
+    const manager = new PathTrackingManager()
+    try {
+      const ep1 = await manager.ensure('/fake/moli-v1')
+      expect(manager.currentBinaryPath).toBe('/fake/moli-v1')
+      // Same binary path reuses the live daemon.
+      expect(await manager.ensure('/fake/moli-v1')).toBe(ep1)
+      expect(spawnedPaths).toEqual(['/fake/moli-v1'])
+
+      // Switching binary path recycles the daemon and spawns the new path.
+      const ep2 = await manager.ensure('/fake/moli-v2')
+      expect(ep2).not.toBe(ep1)
+      expect(manager.currentBinaryPath).toBe('/fake/moli-v2')
+      expect(spawnedPaths).toEqual(['/fake/moli-v1', '/fake/moli-v2'])
+      expect(manager.children[0]?.exitCode !== null || manager.children[0]?.signalCode !== null).toBe(true)
+    } finally {
+      await manager.stop()
+      await manager.killAll()
+    }
+  })
 })
