@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest'
 import { Config } from '../src/config.ts'
 import {
-  settingsBooleanField, settingsBoundedNumberField, settingsChoiceField,
+  settingsBooleanField, settingsBoundedNumberField, settingsCdpEndpointField, settingsChoiceField,
 } from '../src/client/fields.ts'
 import { en, zh } from '../src/client/locales.ts'
 
@@ -93,6 +93,21 @@ describe('settingsBoundedNumberField', () => {
     expect(settingsBoundedNumberField('maxConcurrency', 1, 200).parse('201')).toBeUndefined()
     expect(settingsBoundedNumberField('challengeWaitMs', 0, 60_000).parse('60001')).toBeUndefined()
     expect(settingsBoundedNumberField('challengeRetries', 0, 3).parse('4')).toBeUndefined()
+  })
+})
+
+describe('settingsCdpEndpointField', () => {
+  it('clears on blank input, accepts valid endpoints, and rejects malformed values', () => {
+    const spec = settingsCdpEndpointField('cdpEndpoint')
+    expect(spec.format('127.0.0.1:9222')).toBe('127.0.0.1:9222')
+    expect(spec.format(undefined)).toBe('')
+    expect(spec.parse('')).toEqual({ kind: 'clear' })
+    expect(spec.parse('   ')).toEqual({ kind: 'clear' })
+    expect(spec.parse('127.0.0.1:9222')).toEqual({ kind: 'set', value: '127.0.0.1:9222' })
+    expect(spec.parse('ws://127.0.0.1:9222/devtools/browser/1')).toEqual({ kind: 'set', value: 'ws://127.0.0.1:9222/devtools/browser/1' })
+    for (const bad of ['http://', '://missing-host', 'ftp://127.0.0.1:9222', 'http://127.0.0.1:99999', 'host with spaces']) {
+      expect(spec.parse(bad), bad).toBeUndefined()
+    }
   })
 })
 

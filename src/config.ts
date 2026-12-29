@@ -16,80 +16,45 @@
 
 import type { Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import {
+  CDP_ENDPOINT_PATTERN,
+  DEFAULT_CDP_ENDPOINT,
+  DEFAULT_CHALLENGE_RETRIES,
+  DEFAULT_CHALLENGE_WAIT_MS,
+  DEFAULT_MAX_CONCURRENCY_CDP,
+  DEFAULT_MAX_CONCURRENCY_LOCAL,
+  DEFAULT_TIMEOUT_MS,
+  MAX_CHALLENGE_RETRIES,
+  MAX_CHALLENGE_WAIT_MS,
+  MAX_CONCURRENCY_CEILING,
+  MAX_PIPELINE_DOM_DEPTH,
+  MAX_TIMEOUT_MS,
+  MIN_CHALLENGE_RETRIES,
+  MIN_CHALLENGE_WAIT_MS,
+  MIN_MAX_CONCURRENCY,
+  MIN_TIMEOUT_MS,
+} from './constants.ts'
 import type { CdpContextMode, MoliBackend } from './types.ts'
 
-/** Default CDP endpoint when settings leaves it blank. */
-export const DEFAULT_CDP_ENDPOINT = '127.0.0.1:9222'
-
-/**
- * Default concurrency for the local Moli CDP backend: a single Rust daemon
- * process has a fraction of a full browser stack's footprint, allowing a
- * generous default concurrency.
- */
-export const DEFAULT_MAX_CONCURRENCY_LOCAL = 20
-
-/**
- * Default concurrency for the remote CDP backend: tabs inside an already running browser.
- */
-export const DEFAULT_MAX_CONCURRENCY_CDP = 50
-
-/** Ceiling the schema accepts for `maxConcurrency` (mirrored in src/client/controller.ts). */
-export const MAX_CONCURRENCY_CEILING = 200
-
-/**
- * Default bounded wait (ms) for a Cloudflare challenge to clear naturally.
- */
-export const DEFAULT_CHALLENGE_WAIT_MS = 5_000
-
-/** Ceiling the schema accepts for `challengeWaitMs` (mirrored in src/client/controller.ts). */
-export const MAX_CHALLENGE_WAIT_MS = 60_000
-
-/** Default same-page re-navigation attempts after a challenge wait runs out. */
-export const DEFAULT_CHALLENGE_RETRIES = 0
-
-/** Ceiling the schema accepts for `challengeRetries` (mirrored in src/client/controller.ts). */
-export const MAX_CHALLENGE_RETRIES = 3
-
-/**
- * Default per-fetch timeout budget (ms).
- * Provides generous headroom for complex micro-frontends and multi-round infinite scrolling (90,000ms).
- */
-export const DEFAULT_TIMEOUT_MS = 90_000
-
-/** Ceiling the schema accepts for `timeoutMs`, 5 minutes (mirrored in src/client/controller.ts). */
-export const MAX_TIMEOUT_MS = 300_000
-
-/**
- * Ceiling on rendered-HTML nesting fed into the synchronous Readability pass.
- *
- * The pipeline (LinkeDOM parse + Readability scoring + mdream conversion) runs
- * with no await point, so a page can monopolize the host event loop for as long
- * as its DOM is expensive. Character count cannot bound that: nesting depth is
- * an independent axis, and Readability's scoring grows sharply with it. Measured
- * on one machine with a single text leaf at the bottom of the chain:
- *
- * | depth | 16 | 64 | 128 | 192 | 256 | 384 | 512 | 1024 |
- * | ms    | 35 | 82 | 196 | 449 | 914 | 2616| 5832| 45696|
- *
- * Stage isolation on the 1024-deep document attributed all of it to Readability
- * (LinkeDOM parse 27ms, mdream 19ms, Readability 45.7s). Breadth compounds it
- * (128 deep × 5 siblings per level = 493ms vs 196ms for the bare chain), so the
- * caller should not treat depth as the only cost signal.
- *
- * 128 is chosen because real pages are nowhere near it — a 13-site sample
- * (Wikipedia, GitHub, MDN, react.dev, tailwindcss, zhihu, bilibili, …) topped
- * out at 35 levels, with every page but two under 21 — while the worst case is
- * held near 200ms. The value deliberately differs from
- * `@deepseek-ai/dsh-tool-web`'s `MAX_CONVERSION_DEPTH = 512`: that guard exists
- * to stop a runaway *conversion*, and 512 deep already costs ~5.8s here, which
- * is too long to block a shared event loop.
- *
- * Consumers clamp rather than reject: nodes past this depth collapse to their
- * own text, so the page still yields its content. Measured effect on the
- * 1024-deep document: Readability drops from 45.7s to 236ms.
- */
-export const MAX_PIPELINE_DOM_DEPTH = 128
-
+export {
+  CDP_ENDPOINT_PATTERN,
+  DEFAULT_CDP_ENDPOINT,
+  DEFAULT_CHALLENGE_RETRIES,
+  DEFAULT_CHALLENGE_WAIT_MS,
+  DEFAULT_MAX_CONCURRENCY_CDP,
+  DEFAULT_MAX_CONCURRENCY_LOCAL,
+  DEFAULT_TIMEOUT_MS,
+  MAX_CHALLENGE_RETRIES,
+  MAX_CHALLENGE_WAIT_MS,
+  MAX_CONCURRENCY_CEILING,
+  MAX_PIPELINE_DOM_DEPTH,
+  MAX_TIMEOUT_MS,
+  MIN_CHALLENGE_RETRIES,
+  MIN_CHALLENGE_WAIT_MS,
+  MIN_MAX_CONCURRENCY,
+  MIN_TIMEOUT_MS,
+  isValidCdpEndpoint,
+} from './constants.ts'
 export type { CdpContextMode, MoliBackend } from './types.ts'
 
 /**
@@ -171,16 +136,16 @@ export interface Config {
 export const Config = z.object({
   backend: z.union([z.const('local'), z.const('cdp')]).default('local').volatile(),
   moliPath: z.string().default('').volatile(),
-  cdpEndpoint: z.string().default('').volatile(),
+  cdpEndpoint: z.string().pattern(CDP_ENDPOINT_PATTERN).default('').volatile(),
   shareBrowserContext: z.boolean().default(true).volatile(),
   bypassCsp: z.boolean().default(true).volatile(),
   ignoreCertificateErrors: z.boolean().default(false).volatile(),
   autoScrollSentinel: z.boolean().default(true).volatile(),
   denoise: z.boolean().default(true).volatile(),
-  timeoutMs: z.number().step(1000).min(1000).max(MAX_TIMEOUT_MS).default(DEFAULT_TIMEOUT_MS).volatile(),
-  maxConcurrency: z.number().step(1).min(1).max(MAX_CONCURRENCY_CEILING).volatile(),
-  challengeWaitMs: z.number().step(100).min(0).max(MAX_CHALLENGE_WAIT_MS).default(DEFAULT_CHALLENGE_WAIT_MS).volatile(),
-  challengeRetries: z.number().step(1).min(0).max(MAX_CHALLENGE_RETRIES).default(DEFAULT_CHALLENGE_RETRIES).volatile(),
+  timeoutMs: z.number().step(1000).min(MIN_TIMEOUT_MS).max(MAX_TIMEOUT_MS).default(DEFAULT_TIMEOUT_MS).volatile(),
+  maxConcurrency: z.number().step(1).min(MIN_MAX_CONCURRENCY).max(MAX_CONCURRENCY_CEILING).volatile(),
+  challengeWaitMs: z.number().step(100).min(MIN_CHALLENGE_WAIT_MS).max(MAX_CHALLENGE_WAIT_MS).default(DEFAULT_CHALLENGE_WAIT_MS).volatile(),
+  challengeRetries: z.number().step(1).min(MIN_CHALLENGE_RETRIES).max(MAX_CHALLENGE_RETRIES).default(DEFAULT_CHALLENGE_RETRIES).volatile(),
 })
 
 /**
@@ -320,7 +285,10 @@ export function effectiveContextMode(config: Pick<Config, 'backend' | 'shareBrow
 export function normalizeCdpEndpoint(input: string): string {
   const trimmed = input.trim()
   const value = trimmed === '' ? DEFAULT_CDP_ENDPOINT : trimmed
-  const candidate = /^wss?:\/\//i.test(value) || /^https?:\/\//i.test(value)
+  if (!CDP_ENDPOINT_PATTERN.test(value)) {
+    throw new TypeError(`invalid CDP endpoint: "${input}"`)
+  }
+  const candidate = /^(?:https?|wss?):\/\//i.test(value)
     ? value
     : `http://${value}`
   new URL(candidate)

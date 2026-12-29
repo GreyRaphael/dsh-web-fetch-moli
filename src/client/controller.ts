@@ -18,7 +18,17 @@ import {
   type SettingsFormScope, type SettingsFormShell,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
-  settingsBooleanField, settingsBoundedNumberField, settingsChoiceField,
+  MAX_CHALLENGE_RETRIES,
+  MAX_CHALLENGE_WAIT_MS,
+  MAX_CONCURRENCY_CEILING,
+  MAX_TIMEOUT_MS,
+  MIN_CHALLENGE_RETRIES,
+  MIN_CHALLENGE_WAIT_MS,
+  MIN_MAX_CONCURRENCY,
+  MIN_TIMEOUT_MS,
+} from '../constants.ts'
+import {
+  settingsBooleanField, settingsBoundedNumberField, settingsCdpEndpointField, settingsChoiceField,
 } from './fields.ts'
 
 /** Settings namespace this card edits. */
@@ -75,19 +85,16 @@ export class MoliCardController {
     this.form = new SettingsFormModel(scope, [
       settingsChoiceField('backend', ['local', 'cdp']),
       settingsTextField('moliPath'),
-      settingsTextField('cdpEndpoint'),
+      settingsCdpEndpointField('cdpEndpoint'),
       settingsBooleanField('shareBrowserContext'),
       settingsBooleanField('bypassCsp'),
       settingsBooleanField('ignoreCertificateErrors'),
       settingsBooleanField('autoScrollSentinel'),
       settingsBooleanField('denoise'),
-      // Bounds mirror the Host schema ceilings in src/config.ts
-      // (MAX_TIMEOUT_MS / MAX_CONCURRENCY_CEILING / MAX_CHALLENGE_WAIT_MS /
-      // MAX_CHALLENGE_RETRIES). See settingsBoundedNumberField.
-      settingsBoundedNumberField('timeoutMs', 1000, 300_000),
-      settingsBoundedNumberField('maxConcurrency', 1, 200),
-      settingsBoundedNumberField('challengeWaitMs', 0, 60_000),
-      settingsBoundedNumberField('challengeRetries', 0, 3),
+      settingsBoundedNumberField('timeoutMs', MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+      settingsBoundedNumberField('maxConcurrency', MIN_MAX_CONCURRENCY, MAX_CONCURRENCY_CEILING),
+      settingsBoundedNumberField('challengeWaitMs', MIN_CHALLENGE_WAIT_MS, MAX_CHALLENGE_WAIT_MS),
+      settingsBoundedNumberField('challengeRetries', MIN_CHALLENGE_RETRIES, MAX_CHALLENGE_RETRIES),
     ])
     this.store = this.form.bind(() => this.projection())
   }

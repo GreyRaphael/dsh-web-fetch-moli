@@ -11,6 +11,24 @@
  */
 
 import type { SettingsFieldSpec } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { isValidCdpEndpoint } from '../constants.ts'
+
+/**
+ * A CDP endpoint text field validated against the shared Host rule
+ * (`src/constants.ts`): blank clears back to the default (`127.0.0.1:9222`),
+ * malformed schemes/hosts stay invalid before save.
+ */
+export function settingsCdpEndpointField(field: string): SettingsFieldSpec {
+  return {
+    field,
+    format: value => typeof value === 'string' ? value : '',
+    parse: (text) => {
+      const trimmed = text.trim()
+      if (trimmed === '') return { kind: 'clear' }
+      return isValidCdpEndpoint(trimmed) ? { kind: 'set', value: trimmed } : undefined
+    },
+  }
+}
 
 /**
  * A boolean field. The draft carries `'true'`/`'false'`; an absent stored
@@ -32,11 +50,8 @@ export function settingsBooleanField(field: string): SettingsFieldSpec {
 /**
  * A whole-number field over an inclusive range.
  *
- * The bounds mirror the ceilings the Host schema enforces in `src/config.ts`
- * (`MAX_TIMEOUT_MS` and friends). They cannot be imported here: the client
- * bundle's purity gate forbids value-importing another package's Node half,
- * so the two sides are kept in sync by hand. The Host remains the authority —
- * these bounds only stop a save the Host would refuse anyway.
+ * Bounds come from `src/constants.ts` (shared with Host `src/config.ts`). The
+ * Host remains the authority — these bounds stop a save the Host would refuse.
  * @param field - field name inside the namespace section.
  * @param min - smallest accepted integer (inclusive).
  * @param max - largest accepted integer (inclusive).

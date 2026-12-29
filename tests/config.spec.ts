@@ -110,6 +110,25 @@ describe('Config', () => {
     expect(() => Config({ timeoutMs: -1000 })).toThrow()
     expect(() => Config({ timeoutMs: MAX_TIMEOUT_MS + 1000 })).toThrow()
   })
+
+  it('validates cdpEndpoint format in schema so malformed values fail at config time', () => {
+    for (const valid of [
+      '',
+      '   ',
+      '127.0.0.1:9222',
+      'browser.lan:9223',
+      'moli_daemon:9222',
+      '[::1]:9222',
+      'http://127.0.0.1:9222',
+      'https://browser.corp:9222',
+      'ws://127.0.0.1:9222/devtools/browser/abc',
+    ]) {
+      expect(readLive(Config({ cdpEndpoint: valid }).cdpEndpoint, '__missing__'), valid).toBe(valid)
+    }
+    for (const invalid of ['http://', '://missing-host', 'ftp://127.0.0.1:9222', 'bad host:9222']) {
+      expect(() => Config({ cdpEndpoint: invalid }), invalid).toThrow()
+    }
+  })
 })
 
 describe('readLive', () => {
@@ -190,8 +209,9 @@ describe('normalizeCdpEndpoint', () => {
     expect(normalizeCdpEndpoint('ws://127.0.0.1:9222/devtools/browser/abc')).toBe('ws://127.0.0.1:9222/devtools/browser/abc')
   })
 
-  it('rejects unparseable values', () => {
+  it('rejects unparseable values and unsupported schemes', () => {
     expect(() => normalizeCdpEndpoint('http://')).toThrow()
     expect(() => normalizeCdpEndpoint('://missing-host')).toThrow()
+    expect(() => normalizeCdpEndpoint('ftp://127.0.0.1:9222')).toThrow()
   })
 })
