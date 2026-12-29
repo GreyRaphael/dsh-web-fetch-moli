@@ -9,7 +9,9 @@
  * aborts, the in-page verdict probe, and the budget-aware SPA settle).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getEventListeners } from 'node:events'
 import { parseHTML } from 'linkedom'
+import { TimeoutReason } from '@deepseek-ai/dsh-timeout'
 import { WebError } from '@deepseek-ai/dsh-web'
 import { CHALLENGE_DOM_VERDICT_PROBE, classifyChallengeHtml } from '../src/challenge.ts'
 import type { ResolvedConfig } from '../src/config.ts'
@@ -594,7 +596,7 @@ describe('MoliFetchProvider', () => {
     expect(code).toBe('WEB_PROVIDER_ERROR')
   })
 
-  it('removes the caller abort listener after a successful fetch', async () => {
+  it('leaves no lingering abort listener on the caller signal after a successful fetch', async () => {
     const controller = new AbortController()
     const add = vi.spyOn(controller.signal, 'addEventListener')
     const remove = vi.spyOn(controller.signal, 'removeEventListener')
@@ -603,9 +605,19 @@ describe('MoliFetchProvider', () => {
 
     const abortAdds = add.mock.calls.filter(([type]) => type === 'abort')
     const abortRemoves = remove.mock.calls.filter(([type]) => type === 'abort')
-    expect(abortAdds).toHaveLength(1)
-    expect(abortRemoves).toHaveLength(1)
-    expect(abortRemoves[0]?.[1]).toBe(abortAdds[0]?.[1])
+    // `@deepseek-ai/dsh-timeout` fuses signals with `AbortSignal.any` (weak
+    // link, zero JS listeners retained on the caller's signal).
+    expect(abortRemoves).toHaveLength(abortAdds.length)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it('treats a foreign upstream TimeoutReason (e.g. TOOL_TIMEOUT) as WEB_ABORTED rather than WEB_FETCH_TIMEOUT', async () => {
+    const controller = new AbortController()
+    const slowProvider = new FakeProvider({ timeoutMs: 10_000 }, { hangGoto: true })
+    const pending = codeOf(slowProvider.fetch({ url: 'https://example.com/outer-timeout' }, controller.signal))
+    await new Promise(resolve => { setImmediate(resolve) })
+    controller.abort(new TimeoutReason('TOOL_TIMEOUT', 50))
+    await expect(pending).resolves.toBe('WEB_ABORTED')
   })
 
   it('translates a pre-aborted signal to WEB_ABORTED', async () => {

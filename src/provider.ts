@@ -11,6 +11,7 @@
  * @module dsh-web-fetch-moli/provider
  */
 
+import { deadline as armDeadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { WebError } from '@deepseek-ai/dsh-web'
 import type { WebFetchProvider, WebFetchRequest, WebFetchResult } from '@deepseek-ai/dsh-web'
 import { CHALLENGE_DOM_VERDICT_PROBE, CHALLENGE_FINISH_RESERVE_MS, CHALLENGE_POLL_INTERVAL_MS, classifyChallengeHtml, classifyChallengeResponse, isChallengeCompatibleResponse } from './challenge.ts'
@@ -114,98 +115,71 @@ export interface MoliBrowserSession {
   lease?: CdpLease
 }
 
-/** Deadline controller with timeout / abort segregation. */
-class Deadline {
+/**
+ * Per-fetch deadline backed by `@deepseek-ai/dsh-timeout`.
+ *
+ * `@deepseek-ai/dsh-timeout` owns the timer, `AbortSignal.any` fusion,
+ * `TimeoutReason` tagging (`WEB_FETCH_TIMEOUT`), and `[Symbol.dispose]()`
+ * cleanup via `using`; this view adds remaining-budget arithmetic for CDP
+ * operations that take a numeric timeout.
+ */
+interface FetchDeadline {
   readonly signal: AbortSignal
-  private readonly controller = new AbortController()
-  private readonly expiresAt: number
-  private readonly timer: NodeJS.Timeout
-  private readonly outer?: AbortSignal
-  private readonly onOuterAbort: () => void
-  private readonly onAbort: () => void
-  private timedOut = false
-  private disposed = false
+  remainingMs(): number
+  throwIfAborted(): void
+}
 
-  constructor(outer: AbortSignal | undefined, timeoutMs: number) {
-    this.signal = this.controller.signal
-    this.outer = outer
-    this.expiresAt = Date.now() + timeoutMs
-    this.timer = setTimeout(() => {
-      this.timedOut = true
-      this.controller.abort(new Error('moli fetch deadline'))
-    }, timeoutMs)
-    this.onOuterAbort = () => { this.controller.abort(outer?.reason) }
-    this.onAbort = () => { clearTimeout(this.timer) }
-    if (outer !== undefined) {
-      if (outer.aborted) this.controller.abort(outer.reason)
-      else outer.addEventListener('abort', this.onOuterAbort, { once: true })
+function createFetchDeadline(signal: AbortSignal, timeoutMs: number): FetchDeadline {
+  const expiresAt = Date.now() + timeoutMs
+  return {
+    signal,
+    remainingMs: () => Math.max(1, expiresAt - Date.now()),
+    throwIfAborted: () => { signal.throwIfAborted() },
+  }
+}
+
+/**
+ * Await an operation under `signal`. If `signal` aborts first, reject
+ * immediately while still observing the operation so a value produced late
+ * can be cleaned up without an unhandled rejection.
+ */
+async function raceWithSignal<T>(
+  signal: AbortSignal,
+  operation: Promise<T>,
+  onLateValue?: (value: T) => void | Promise<void>,
+): Promise<T> {
+  return await new Promise<T>((resolve, reject) => {
+    let finished = false
+    const cleanup = () => { signal.removeEventListener('abort', onAbort) }
+    const onAbort = () => {
+      if (finished) return
+      finished = true
+      cleanup()
+      reject(signal.reason instanceof Error ? signal.reason : new Error('moli fetch aborted'))
     }
-    this.signal.addEventListener('abort', this.onAbort, { once: true })
-  }
 
-  get isTimeout(): boolean {
-    return this.timedOut
-  }
+    signal.addEventListener('abort', onAbort, { once: true })
+    // Adding a listener to an already-aborted signal does not dispatch it.
+    if (signal.aborted) onAbort()
 
-  remainingMs(): number {
-    return Math.max(1, this.expiresAt - Date.now())
-  }
-
-  throwIfAborted(): void {
-    if (!this.signal.aborted) return
-    throw this.signal.reason instanceof Error ? this.signal.reason : new Error('moli fetch aborted')
-  }
-
-  /**
-   * Await an operation under this deadline. If the deadline wins, reject
-   * immediately while still observing the operation so a value produced late
-   * can be cleaned up without an unhandled rejection.
-   */
-  async race<T>(operation: Promise<T>, onLateValue?: (value: T) => void | Promise<void>): Promise<T> {
-    return await new Promise<T>((resolve, reject) => {
-      let finished = false
-      const cleanup = () => { this.signal.removeEventListener('abort', onAbort) }
-      const disposeLate = (value: T) => {
-        if (onLateValue !== undefined) void Promise.resolve(onLateValue(value)).catch(() => {})
-      }
-      const onAbort = () => {
+    void operation.then(
+      (value) => {
+        if (finished) {
+          if (onLateValue !== undefined) void Promise.resolve(onLateValue(value)).catch(() => {})
+          return
+        }
+        finished = true
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
         if (finished) return
         finished = true
         cleanup()
-        reject(this.signal.reason instanceof Error ? this.signal.reason : new Error('moli fetch aborted'))
-      }
-
-      this.signal.addEventListener('abort', onAbort, { once: true })
-      // Adding a listener to an already-aborted signal does not dispatch it.
-      if (this.signal.aborted) onAbort()
-
-      void operation.then(
-        (value) => {
-          if (finished) {
-            disposeLate(value)
-            return
-          }
-          finished = true
-          cleanup()
-          resolve(value)
-        },
-        (error: unknown) => {
-          if (finished) return
-          finished = true
-          cleanup()
-          reject(error)
-        },
-      )
-    })
-  }
-
-  dispose(): void {
-    if (this.disposed) return
-    this.disposed = true
-    clearTimeout(this.timer)
-    this.outer?.removeEventListener('abort', this.onOuterAbort)
-    this.signal.removeEventListener('abort', this.onAbort)
-  }
+        reject(error)
+      },
+    )
+  })
 }
 
 /** Async semaphore for concurrency management. */
@@ -399,7 +373,8 @@ export class MoliFetchProvider implements WebFetchProvider {
     const outer = signal === undefined
       ? this.lifecycleSignal
       : this.lifecycleSignal === undefined ? signal : AbortSignal.any([signal, this.lifecycleSignal])
-    const deadline = new Deadline(outer, timeoutBudget)
+    using timer = armDeadline(outer, timeoutBudget, 'WEB_FETCH_TIMEOUT')
+    const deadline = createFetchDeadline(timer.signal, timeoutBudget)
 
     let acquired = false
     try {
@@ -411,7 +386,8 @@ export class MoliFetchProvider implements WebFetchProvider {
       // CDP mode execution (local daemon or remote endpoint)
       let session: MoliBrowserSession | undefined
       try {
-        session = await deadline.race(
+        session = await raceWithSignal(
+          deadline.signal,
           this.openSession(config, deadline),
           async lateSession => { await closeSession(lateSession, this.cdpPool) },
         )
@@ -423,7 +399,7 @@ export class MoliFetchProvider implements WebFetchProvider {
         // deadline won in the tiny window after openSession returned.
         if (deadline.signal.aborted) onAbort()
         try {
-          return await deadline.race(this.retrieve(session, url, config, deadline))
+          return await raceWithSignal(deadline.signal, this.retrieve(session, url, config, deadline))
         } finally {
           deadline.signal.removeEventListener('abort', onAbort)
         }
@@ -431,15 +407,14 @@ export class MoliFetchProvider implements WebFetchProvider {
         await closeSession(session, this.cdpPool)
       }
     } catch (error: unknown) {
-      throw translateError(error, deadline)
+      throw translateError(error, deadline.signal)
     } finally {
       if (acquired) this.semaphore.release()
-      deadline.dispose()
     }
   }
 
   /** Open a CDP browser session. */
-  protected async openSession(config: ResolvedConfig, deadline: Deadline): Promise<MoliBrowserSession> {
+  protected async openSession(config: ResolvedConfig, deadline: FetchDeadline): Promise<MoliBrowserSession> {
     const timeout = Math.min(deadline.remainingMs(), 20_000)
 
     deadline.throwIfAborted()
@@ -509,7 +484,7 @@ export class MoliFetchProvider implements WebFetchProvider {
     session: MoliBrowserSession,
     url: URL,
     config: ResolvedConfig,
-    deadline: Deadline,
+    deadline: FetchDeadline,
   ): Promise<WebFetchResult> {
     const page = session.page
     const challengeWaitMs = effectiveChallengeWaitMs(config)
@@ -619,7 +594,7 @@ export class MoliFetchProvider implements WebFetchProvider {
    * - Skeleton shells / loading spinners wait until content cards/text have mounted into the DOM.
    * - Uses in-page MutationObserver for sub-100ms event-driven response, with fallback polling.
    */
-  private async settleDynamicSpa(page: CdpPage, deadline: Deadline): Promise<void> {
+  private async settleDynamicSpa(page: CdpPage, deadline: FetchDeadline): Promise<void> {
     if (typeof page.evaluate !== 'function') return
     // Hold 15s back for the sentinel rounds, the content read, and the denoise
     // pipeline; within what remains, cap the settle itself at 25s.
@@ -788,7 +763,7 @@ export class MoliFetchProvider implements WebFetchProvider {
    * Native scroll rounds for dynamic SPA / infinite lists via W3C standard
    * `scrollIntoView` (Moli v1.1.11+ materializes layout on demand directly).
    */
-  private async runSentinelRounds(page: CdpPage, deadline: Deadline): Promise<void> {
+  private async runSentinelRounds(page: CdpPage, deadline: FetchDeadline): Promise<void> {
     if (typeof page.evaluate !== 'function') return
 
     // Quick check: skip scrolling on static articles, Wikipedia/docs, Tailwind
@@ -1037,7 +1012,7 @@ export class MoliFetchProvider implements WebFetchProvider {
     return 'none'
   }
 
-  private async waitForChallengeClear(page: CdpPage, deadline: Deadline, challengeWaitMs: number): Promise<boolean> {
+  private async waitForChallengeClear(page: CdpPage, deadline: FetchDeadline, challengeWaitMs: number): Promise<boolean> {
     const budget = Math.min(challengeWaitMs, deadline.remainingMs() - CHALLENGE_FINISH_RESERVE_MS)
     if (budget <= 0) return false
     const until = Date.now() + budget
@@ -1171,13 +1146,13 @@ function guardPopups(page: CdpPage): void {
   }
 }
 
-function translateError(error: unknown, deadline: Deadline): WebError {
+function translateError(error: unknown, signal: AbortSignal): WebError {
   if (error instanceof WebError) return error
 
-  if (deadline.isTimeout) {
+  if (timeoutOf(signal, 'WEB_FETCH_TIMEOUT') !== undefined) {
     return new WebError('moli fetch timed out', 'WEB_FETCH_TIMEOUT', { cause: error })
   }
-  if (deadline.signal.aborted) {
+  if (signal.aborted) {
     return new WebError('moli fetch aborted', 'WEB_ABORTED', { cause: error })
   }
 
